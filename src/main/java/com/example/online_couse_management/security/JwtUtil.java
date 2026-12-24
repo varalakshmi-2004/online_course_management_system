@@ -17,9 +17,18 @@ import java.util.function.Function;
 @Component
 public class JwtUtil {
 
-    // Default 256-bit secret key for HMAC-SHA
-    private final String secret = "OnlineCourseManagementSecretKeyForJwtTokenGeneration2026SecureKey!";
-    private final long expirationMs = 86400000; // 24 hours
+    private final String secret;
+    private final long expirationMs;
+
+    public JwtUtil(
+            @Value("${jwt.secret}") String secret,
+            @Value("${jwt.expiration-ms:86400000}") long expirationMs) {
+        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalArgumentException("jwt.secret must be at least 32 bytes long");
+        }
+        this.secret = secret;
+        this.expirationMs = expirationMs;
+    }
 
     private SecretKey getSigningKey() {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));

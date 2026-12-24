@@ -1,6 +1,7 @@
 package com.example.online_couse_management.service;
 
 import com.example.online_couse_management.entity.*;
+import com.example.online_couse_management.exception.ResourceNotFoundException;
 import com.example.online_couse_management.repository.EnrollmentRepository;
 import com.example.online_couse_management.repository.NotificationRepository;
 import com.example.online_couse_management.repository.StudentRepository;
@@ -39,7 +40,7 @@ public class NotificationService {
 
     public Notification markAsRead(Long id) {
         Notification notification = notificationRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Notification not found with ID: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Notification not found with ID: " + id));
         notification.setRead(true);
         return notificationRepository.save(notification);
     }

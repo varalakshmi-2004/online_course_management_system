@@ -4,9 +4,11 @@ import com.example.online_couse_management.dto.CourseContentRequest;
 import com.example.online_couse_management.entity.Course;
 import com.example.online_couse_management.entity.CourseContent;
 import com.example.online_couse_management.entity.Instructor;
+import com.example.online_couse_management.exception.ResourceNotFoundException;
 import com.example.online_couse_management.repository.CourseContentRepository;
 import com.example.online_couse_management.repository.CourseRepository;
 import com.example.online_couse_management.repository.InstructorRepository;
+import com.example.online_couse_management.repository.LessonProgressRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,22 +21,25 @@ public class CourseService {
     private final CourseRepository courserepository;
     private final CourseContentRepository courseContentRepository;
     private final InstructorRepository instructorRepository;
+    private final LessonProgressRepository lessonProgressRepository;
     private final NotificationService notificationService;
 
     public CourseService(CourseRepository courserepository,
                          CourseContentRepository courseContentRepository,
                          InstructorRepository instructorRepository,
+                         LessonProgressRepository lessonProgressRepository,
                          NotificationService notificationService) {
         this.courserepository = courserepository;
         this.courseContentRepository = courseContentRepository;
         this.instructorRepository = instructorRepository;
+        this.lessonProgressRepository = lessonProgressRepository;
         this.notificationService = notificationService;
     }
 
     @Transactional
     public Course SaveCourse(Course course) {
         // Link instructor entity if provided or found by email/name
-        if (course.getInstructor() != null) {
+        if (course.getInstructorEntity() == null && course.getInstructor() != null) {
             Optional<Instructor> instructorOpt = instructorRepository.findByEmail(course.getInstructor());
             if (instructorOpt.isEmpty()) {
                 instructorOpt = instructorRepository.findFirstByName(course.getInstructor());
@@ -48,7 +53,6 @@ public class CourseService {
         try {
             notificationService.notifyAllStudentsNewCourse(savedCourse);
         } catch (Exception e) {
-            // Log and continue, do not fail course creation
             System.err.println("Failed to send new course notifications: " + e.getMessage());
         }
 
@@ -61,7 +65,7 @@ public class CourseService {
 
     public Course getCourseById(Long id) {
         return courserepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Course not found by Id: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Course not found by Id: " + id));
     }
 
     public List<Course> getCoursesByCategory(String category) {
@@ -82,15 +86,18 @@ public class CourseService {
 
     @Transactional
     public Course updateCourse(Long id, Course updatedCourse) {
-        Course existingCourse = courserepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Course not found with ID: " + id));
+        Course existingCourse = getCourseById(id);
 
-        existingCourse.setTitle(updatedCourse.getTitle());
-        existingCourse.setDescription(updatedCourse.getDescription());
-        if (updatedCourse.getInstructor() != null) {
+        if (updatedCourse.getTitle() != null && !updatedCourse.getTitle().isBlank()) {
+            existingCourse.setTitle(updatedCourse.getTitle());
+        }
+        if (updatedCourse.getDescription() != null) {
+            existingCourse.setDescription(updatedCourse.getDescription());
+        }
+        if (updatedCourse.getInstructor() != null && !updatedCourse.getInstructor().isBlank()) {
             existingCourse.setInstructor(updatedCourse.getInstructor());
         }
-        if (updatedCourse.getCategory() != null) {
+        if (updatedCourse.getCategory() != null && !updatedCourse.getCategory().isBlank()) {
             existingCourse.setCategory(updatedCourse.getCategory());
         }
         if (updatedCourse.getInstructorEntity() != null) {
@@ -109,8 +116,10 @@ public class CourseService {
         return saved;
     }
 
+    @Transactional
     public void deleteCourse(Long id) {
         Course course = getCourseById(id);
+        lessonProgressRepository.deleteByContentCourseId(id);
         courserepository.delete(course);
     }
 
@@ -149,9 +158,11 @@ public class CourseService {
         return courseContentRepository.findByCourseIdOrderBySequenceNumberAsc(courseId);
     }
 
+    @Transactional
     public void deleteContent(Long contentId) {
         CourseContent content = courseContentRepository.findById(contentId)
-                .orElseThrow(() -> new RuntimeException("Course content not found with ID: " + contentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+        lessonProgressRepository.deleteByContentId(contentId);
         courseContentRepository.delete(content);
     }
 }

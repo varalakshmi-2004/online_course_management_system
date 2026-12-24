@@ -2,6 +2,8 @@ package com.example.online_couse_management;
 
 import com.example.online_couse_management.dto.*;
 import com.example.online_couse_management.entity.*;
+import com.example.online_couse_management.exception.ConflictException;
+import com.example.online_couse_management.exception.ResourceNotFoundException;
 import com.example.online_couse_management.service.*;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -9,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.util.List;
 
@@ -237,5 +240,50 @@ public class CourseManagementModuleTests {
         // Test sending coursework reminder
         List<Notification> reminders = notificationService.sendPendingCourseworkReminders();
         assertNotNull(reminders);
+    }
+
+    @Test
+    @Order(7)
+    public void testSecurityRulesAndDbLessonProgress() {
+        // 1. Block self-registration as ADMIN
+        RegisterRequest adminReq = new RegisterRequest(
+                "Sneaky Admin",
+                "admin." + timestamp + "@university.edu",
+                "SecurePass@123",
+                "+1-000-000-0000",
+                "ROLE_ADMIN",
+                null
+        );
+        assertThrows(AccessDeniedException.class, () -> authService.register(adminReq));
+
+        // 2. Duplicate registration throws ConflictException (409)
+        RegisterRequest dupReq = new RegisterRequest(
+                "Dup Student",
+                studentEmail,
+                "SecurePass@123",
+                "+1-000-000-0000",
+                "ROLE_STUDENT",
+                null
+        );
+        assertThrows(ConflictException.class, () -> authService.register(dupReq));
+
+        // 3. Missing resource throws ResourceNotFoundException (404)
+        assertThrows(ResourceNotFoundException.class, () -> courseService.getCourseById(99999999L));
+
+        // 4. DB-backed lesson completion & server-side quiz scoring
+        List<CourseContent> contents = courseService.getCourseContents(courseId);
+        assertEquals(3, contents.size());
+
+        LessonProgressResponse resp = enrollmentService.markLessonCompleted(enrollmentId, contents.get(0).getId());
+        assertTrue(resp.getCompletedLessonIds().contains(contents.get(0).getId()));
+
+        CourseContent quiz = contents.stream()
+                .filter(c -> c.getContentType() == ContentType.QUIZ)
+                .findFirst()
+                .orElseThrow();
+        LessonProgressResponse quizResp = enrollmentService.submitQuizAttempt(enrollmentId, quiz.getId(), "correct");
+        assertEquals(95.0, quizResp.getScore());
+        assertTrue(quizResp.getCompletedLessonIds().contains(quiz.getId()));
+        assertEquals(2, enrollmentService.getCompletedLessonIds(enrollmentId).size());
     }
 }

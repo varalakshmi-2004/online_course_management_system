@@ -1,7 +1,12 @@
 package com.example.online_couse_management.dto;
 
+import jakarta.validation.constraints.NotBlank;
+
 public class AuthRequest {
+    @NotBlank(message = "Username/email is required.")
     private String username; // email or username
+
+    @NotBlank(message = "Password is required.")
     private String password;
 
     public AuthRequest() {

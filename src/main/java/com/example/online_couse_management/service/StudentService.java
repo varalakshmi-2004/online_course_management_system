@@ -3,6 +3,7 @@ package com.example.online_couse_management.service;
 import com.example.online_couse_management.dto.StudentProgressDTO;
 import com.example.online_couse_management.entity.Enrollment;
 import com.example.online_couse_management.entity.Student;
+import com.example.online_couse_management.exception.ResourceNotFoundException;
 import com.example.online_couse_management.repository.StudentRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,7 +32,7 @@ public class StudentService {
 
     public Student getStudentById(Long id) {
         return studentRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Student not found with ID: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + id));
     }
 
     public Optional<Student> getStudentByEmail(String email) {
@@ -41,7 +42,7 @@ public class StudentService {
     @Transactional
     public Student updateStudent(Long id, Student updatedStudent) {
         Student existingStudent = studentRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Student not found with ID: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + id));
 
         if (updatedStudent.getName() != null) {
             existingStudent.setName(updatedStudent.getName());

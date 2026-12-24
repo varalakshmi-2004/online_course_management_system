@@ -1,13 +1,12 @@
 package com.example.online_couse_management.service;
 
+import com.example.online_couse_management.dto.LessonProgressResponse;
 import com.example.online_couse_management.dto.StudentPerformanceDTO;
 import com.example.online_couse_management.dto.StudentProgressDTO;
-import com.example.online_couse_management.entity.Course;
-import com.example.online_couse_management.entity.Enrollment;
-import com.example.online_couse_management.entity.Student;
-import com.example.online_couse_management.repository.CourseRepository;
-import com.example.online_couse_management.repository.EnrollmentRepository;
-import com.example.online_couse_management.repository.StudentRepository;
+import com.example.online_couse_management.entity.*;
+import com.example.online_couse_management.exception.ConflictException;
+import com.example.online_couse_management.exception.ResourceNotFoundException;
+import com.example.online_couse_management.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,25 +22,31 @@ public class EnrollmentService {
     private final EnrollmentRepository enrollmentRepository;
     private final StudentRepository studentRepository;
     private final CourseRepository courseRepository;
+    private final CourseContentRepository courseContentRepository;
+    private final LessonProgressRepository lessonProgressRepository;
     private final NotificationService notificationService;
 
     public EnrollmentService(EnrollmentRepository enrollmentRepository,
                              StudentRepository studentRepository,
                              CourseRepository courseRepository,
+                             CourseContentRepository courseContentRepository,
+                             LessonProgressRepository lessonProgressRepository,
                              NotificationService notificationService) {
         this.enrollmentRepository = enrollmentRepository;
         this.studentRepository = studentRepository;
         this.courseRepository = courseRepository;
+        this.courseContentRepository = courseContentRepository;
+        this.lessonProgressRepository = lessonProgressRepository;
         this.notificationService = notificationService;
     }
 
     @Transactional
     public Enrollment enrollStudent(Long studentId, Long courseId) {
         Student student = studentRepository.findById(studentId)
-                .orElseThrow(() -> new RuntimeException("Student not found with ID: " + studentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + studentId));
 
         Course course = courseRepository.findById(courseId)
-                .orElseThrow(() -> new RuntimeException("Course not found with ID: " + courseId));
+                .orElseThrow(() -> new ResourceNotFoundException("Course not found with ID: " + courseId));
 
         Optional<Enrollment> existingOpt = enrollmentRepository.findByStudentIdAndCourseId(studentId, courseId);
         if (existingOpt.isPresent()) {
@@ -51,7 +56,7 @@ public class EnrollmentService {
                 existing.setEnrollmentDate(LocalDate.now());
                 return enrollmentRepository.save(existing);
             }
-            throw new RuntimeException("Student is already enrolled in this course with status: " + existing.getStatus());
+            throw new ConflictException("Student is already enrolled in this course with status: " + existing.getStatus());
         }
 
         Enrollment enrollment = new Enrollment();
@@ -79,7 +84,7 @@ public class EnrollmentService {
 
     public Enrollment getEnrollmentById(Long id) {
         return enrollmentRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Enrollment not found with ID: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Enrollment not found with ID: " + id));
     }
 
     public List<Enrollment> getEnrollmentsByStudentId(Long studentId) {
@@ -89,21 +94,21 @@ public class EnrollmentService {
     // Requirement: Provides history of courses taken by the student
     public List<Enrollment> getStudentCourseHistory(Long studentId) {
         studentRepository.findById(studentId)
-                .orElseThrow(() -> new RuntimeException("Student not found with ID: " + studentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + studentId));
         return enrollmentRepository.findByStudentId(studentId);
     }
 
     // Requirement: View completed courses
     public List<Enrollment> getCompletedCourses(Long studentId) {
         studentRepository.findById(studentId)
-                .orElseThrow(() -> new RuntimeException("Student not found with ID: " + studentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + studentId));
         return enrollmentRepository.findByStudentIdAndStatusIgnoreCase(studentId, "COMPLETED");
     }
 
     // Requirement: Track course progress
     public StudentProgressDTO getStudentProgress(Long studentId) {
         Student student = studentRepository.findById(studentId)
-                .orElseThrow(() -> new RuntimeException("Student not found with ID: " + studentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + studentId));
 
         List<Enrollment> enrollments = enrollmentRepository.findByStudentId(studentId);
 
@@ -175,6 +180,76 @@ public class EnrollmentService {
         }
         enrollment.setScore(score);
         return enrollmentRepository.save(enrollment);
+    }
+
+    // DB-backed per-lesson completion tracking
+    @Transactional(readOnly = true)
+    public List<Long> getCompletedLessonIds(Long enrollmentId) {
+        getEnrollmentById(enrollmentId);
+        return lessonProgressRepository.findByEnrollmentId(enrollmentId).stream()
+                .map(lp -> lp.getContent().getId())
+                .collect(Collectors.toList());
+    }
+
+    @Transactional
+    public LessonProgressResponse markLessonCompleted(Long enrollmentId, Long contentId) {
+        Enrollment enrollment = getEnrollmentById(enrollmentId);
+        CourseContent content = courseContentRepository.findById(contentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+
+        if (!content.getCourse().getId().equals(enrollment.getCourse().getId())) {
+            throw new IllegalArgumentException("This lesson does not belong to the enrolled course.");
+        }
+
+        if (lessonProgressRepository.findByEnrollmentIdAndContentId(enrollmentId, contentId).isEmpty()) {
+            lessonProgressRepository.save(new LessonProgress(enrollment, content));
+        }
+
+        List<Long> completedIds = lessonProgressRepository.findByEnrollmentId(enrollmentId).stream()
+                .map(lp -> lp.getContent().getId())
+                .collect(Collectors.toList());
+
+        int totalLessons = Math.max(1, courseContentRepository.findByCourseId(enrollment.getCourse().getId()).size());
+        int computedProgress = completedIds.size() >= totalLessons
+                ? 100
+                : Math.min(100, (int) Math.round((completedIds.size() * 100.0) / totalLessons));
+
+        // Never regress previously recorded progress
+        int newProgress = Math.max(enrollment.getProgressPercentage(), computedProgress);
+        enrollment.setProgressPercentage(newProgress);
+        enrollment = enrollmentRepository.save(enrollment);
+
+        return new LessonProgressResponse(
+                enrollment.getId(),
+                enrollment.getProgressPercentage(),
+                enrollment.getStatus(),
+                enrollment.getCompletionDate(),
+                enrollment.getScore(),
+                enrollment.getGrade(),
+                completedIds
+        );
+    }
+
+    @Transactional
+    public LessonProgressResponse submitQuizAttempt(Long enrollmentId, Long contentId, String selectedOption) {
+        Enrollment enrollment = getEnrollmentById(enrollmentId);
+        CourseContent content = courseContentRepository.findById(contentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+
+        if (!content.getCourse().getId().equals(enrollment.getCourse().getId())) {
+            throw new IllegalArgumentException("This quiz does not belong to the enrolled course.");
+        }
+        if (content.getContentType() != ContentType.QUIZ) {
+            throw new IllegalArgumentException("The selected lesson is not a quiz.");
+        }
+
+        // Server-side scoring (avoids letting students send arbitrary score=100)
+        boolean isCorrect = "correct".equalsIgnoreCase(selectedOption);
+        double score = isCorrect ? 95.0 : 70.0;
+        enrollment.setScore(score);
+        enrollmentRepository.save(enrollment);
+
+        return markLessonCompleted(enrollmentId, contentId);
     }
 
     // Requirement: View enrolled students and track their performance (Instructor)

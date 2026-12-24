@@ -1,14 +1,31 @@
 package com.example.online_couse_management.dto;
 
 import com.example.online_couse_management.entity.ContentType;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 public class CourseContentRequest {
+    @NotBlank(message = "Material title is required.")
+    @Size(max = 255, message = "Title must be at most 255 characters.")
     private String title;
+
+    @NotNull(message = "Content type is required.")
     private ContentType contentType; // VIDEO, PDF, QUIZ
+
+    @Size(max = 2000, message = "URL must be at most 2000 characters.")
     private String url;
+
+    @Size(max = 1000, message = "Description must be at most 1000 characters.")
     private String description;
+
     private String quizQuestions;
+
+    @Min(value = 1, message = "Duration must be at least 1 minute.")
     private Integer durationMinutes;
+
+    @Min(value = 1, message = "Sequence number must be positive.")
     private Integer sequenceNumber;
 
     public CourseContentRequest() {

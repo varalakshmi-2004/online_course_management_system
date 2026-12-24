@@ -1,11 +1,24 @@
 package com.example.online_couse_management.dto;
 
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
 public class RegisterRequest {
+    @NotBlank(message = "Name is required.")
+    @Size(max = 120, message = "Name must be at most 120 characters.")
     private String name;
+
+    @NotBlank(message = "Email is required.")
+    @Email(message = "Please provide a valid email address.")
     private String email;
+
+    @NotBlank(message = "Password is required.")
+    @Size(min = 6, max = 100, message = "Password must be between 6 and 100 characters.")
     private String password;
+
     private String contact;
-    private String role; // "ROLE_STUDENT" or "ROLE_INSTRUCTOR" or "STUDENT" or "INSTRUCTOR"
+    private String role; // "ROLE_STUDENT" or "ROLE_INSTRUCTOR"
     private String specialization; // for instructor
 
     public RegisterRequest() {

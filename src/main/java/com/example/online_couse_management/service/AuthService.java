@@ -7,10 +7,12 @@ import com.example.online_couse_management.entity.Instructor;
 import com.example.online_couse_management.entity.Role;
 import com.example.online_couse_management.entity.Student;
 import com.example.online_couse_management.entity.User;
+import com.example.online_couse_management.exception.ConflictException;
 import com.example.online_couse_management.repository.InstructorRepository;
 import com.example.online_couse_management.repository.StudentRepository;
 import com.example.online_couse_management.repository.UserRepository;
 import com.example.online_couse_management.security.JwtUtil;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -47,16 +49,16 @@ public class AuthService {
         String email = request.getEmail().trim().toLowerCase();
 
         if (userRepository.existsByUsername(email)) {
-            throw new RuntimeException("An account with email " + email + " already exists.");
+            throw new ConflictException("An account with email " + email + " already exists.");
         }
 
         Role userRole = Role.ROLE_STUDENT;
         if (request.getRole() != null) {
             String roleStr = request.getRole().trim().toUpperCase();
-            if (roleStr.contains("INSTRUCTOR")) {
+            if (roleStr.contains("ADMIN")) {
+                throw new AccessDeniedException("Admin accounts cannot be self-registered.");
+            } else if (roleStr.contains("INSTRUCTOR")) {
                 userRole = Role.ROLE_INSTRUCTOR;
-            } else if (roleStr.contains("ADMIN")) {
-                userRole = Role.ROLE_ADMIN;
             }
         }
 

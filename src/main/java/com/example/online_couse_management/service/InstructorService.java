@@ -3,6 +3,7 @@ package com.example.online_couse_management.service;
 import com.example.online_couse_management.dto.StudentPerformanceDTO;
 import com.example.online_couse_management.entity.Course;
 import com.example.online_couse_management.entity.Instructor;
+import com.example.online_couse_management.exception.ResourceNotFoundException;
 import com.example.online_couse_management.repository.CourseRepository;
 import com.example.online_couse_management.repository.InstructorRepository;
 import org.springframework.stereotype.Service;
@@ -36,7 +37,7 @@ public class InstructorService {
 
     public Instructor getInstructorById(Long id) {
         return instructorRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Instructor not found with ID: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Instructor not found with ID: " + id));
     }
 
     public Optional<Instructor> getInstructorByEmail(String email) {

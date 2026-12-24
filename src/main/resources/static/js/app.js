@@ -24,6 +24,8 @@ const state = {
   activeClassroomContents: [],
   activeClassroomContentsMap: {},
   activeCurriculumItemsMap: {},
+  completedLessonIds: [],
+  sessionExpiredHandling: false,
   notifications: []
 };
 
@@ -36,16 +38,52 @@ document.addEventListener('DOMContentLoaded', () => {
   loadCourses();
 });
 
+function isJwtExpired(token) {
+  if (!token) return true;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + (4 - base64.length % 4) % 4, '=');
+    const payload = JSON.parse(atob(padded));
+    if (!payload.exp) return false;
+    return Date.now() >= payload.exp * 1000;
+  } catch (e) {
+    return true;
+  }
+}
+
 function initSession() {
   const saved = localStorage.getItem('eduhub_user');
   if (saved) {
     try {
-      state.currentUser = JSON.parse(saved);
-      updateNavbarSessionUI();
+      const parsed = JSON.parse(saved);
+      if (parsed && parsed.token && !isJwtExpired(parsed.token)) {
+        state.currentUser = parsed;
+        updateNavbarSessionUI();
+      } else {
+        localStorage.removeItem('eduhub_user');
+        state.currentUser = null;
+        updateNavbarSessionUI();
+        showToast('Session Expired', 'Please sign in again to continue.', 'info');
+      }
     } catch (e) {
       localStorage.removeItem('eduhub_user');
     }
   }
+}
+
+function handleSessionExpired(message = 'Your session has expired. Please sign in again.') {
+  if (state.sessionExpiredHandling) return;
+  state.sessionExpiredHandling = true;
+  state.currentUser = null;
+  state.completedLessonIds = [];
+  localStorage.removeItem('eduhub_user');
+  updateNavbarSessionUI();
+  navigateTo('courses');
+  openAuthModal('login');
+  showToast('Session Expired', message, 'warning');
+  setTimeout(() => { state.sessionExpiredHandling = false; }, 1500);
 }
 
 function initEventListeners() {
@@ -93,7 +131,11 @@ async function apiRequest(endpoint, options = {}) {
   }
 
   if (!response.ok) {
-    const errorMsg = (data && data.message) ? data.message : (typeof data === 'string' ? data : 'API Request Failed');
+    const errorMsg = (data && data.message) ? data.message : (typeof data === 'string' && data ? data : 'API Request Failed');
+    const isAuthAttempt = endpoint.startsWith('/auth/login') || endpoint.startsWith('/auth/register');
+    if (response.status === 401 && !isAuthAttempt) {
+      handleSessionExpired(errorMsg);
+    }
     throw new Error(errorMsg);
   }
 
@@ -136,6 +178,7 @@ function updateNavbarSessionUI() {
   const navStudent = document.getElementById('nav-student');
   const navInstructor = document.getElementById('nav-instructor');
   const notifBell = document.getElementById('notifBellWrapper');
+  const triggerRemindersBtn = document.getElementById('triggerRemindersBtn');
 
   if (state.currentUser) {
     guestActions.style.display = 'none';
@@ -155,6 +198,7 @@ function updateNavbarSessionUI() {
     document.getElementById('userRoleLabel').innerText = isInstructor ? 'Instructor' : 'Student';
     navStudent.style.display = isStudent ? 'inline-flex' : 'none';
     navInstructor.style.display = isInstructor ? 'inline-flex' : 'none';
+    if (triggerRemindersBtn) triggerRemindersBtn.style.display = isInstructor ? 'inline-flex' : 'none';
 
     checkUnreadNotifications();
   } else {
@@ -163,6 +207,7 @@ function updateNavbarSessionUI() {
     navStudent.style.display = 'none';
     navInstructor.style.display = 'none';
     notifBell.style.display = 'none';
+    if (triggerRemindersBtn) triggerRemindersBtn.style.display = 'none';
   }
 }
 
@@ -693,31 +738,13 @@ function extractVideoEmbedInfo(url) {
   };
 }
 
-// Completed Lesson Tracking Helper
-function getCompletedLessonIds(enrollmentId) {
-  if (!enrollmentId) return [];
-  try {
-    const raw = localStorage.getItem(`eduhub_completed_lessons_${enrollmentId}`);
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    return [];
-  }
+// Completed Lesson Tracking Helper (DB-backed via state.completedLessonIds)
+function getCompletedLessonIds() {
+  return Array.isArray(state.completedLessonIds) ? state.completedLessonIds : [];
 }
 
 function isLessonCompleted(enrollmentId, lessonId) {
-  const list = getCompletedLessonIds(enrollmentId);
-  return list.includes(Number(lessonId));
-}
-
-function saveCompletedLessonId(enrollmentId, lessonId) {
-  if (!enrollmentId) return [];
-  const list = getCompletedLessonIds(enrollmentId);
-  const numId = Number(lessonId);
-  if (!list.includes(numId)) {
-    list.push(numId);
-    localStorage.setItem(`eduhub_completed_lessons_${enrollmentId}`, JSON.stringify(list));
-  }
-  return list;
+  return getCompletedLessonIds().includes(Number(lessonId));
 }
 
 // ============================================================================
@@ -727,6 +754,7 @@ async function openClassroomPlayer(enrollmentId, courseId, courseTitle, currentP
   state.activeEnrollment = { id: enrollmentId, courseId, title: courseTitle, progress: currentProgress };
   state.activeClassroomContents = [];
   state.activeClassroomContentsMap = {};
+  state.completedLessonIds = [];
 
   document.getElementById('playerCourseTitle').innerText = courseTitle;
   document.getElementById('classroomProgressPercent').innerText = `${currentProgress}%`;
@@ -737,8 +765,13 @@ async function openClassroomPlayer(enrollmentId, courseId, courseTitle, currentP
   if (certBtn) certBtn.style.display = currentProgress >= 100 ? 'inline-flex' : 'none';
 
   try {
-    const contents = await apiRequest(`/courses/${courseId}/content`);
+    const [contents, completedIds] = await Promise.all([
+      apiRequest(`/courses/${courseId}/content`),
+      apiRequest(`/enrollments/${enrollmentId}/lessons/completed`).catch(() => [])
+    ]);
+
     state.activeClassroomContents = contents || [];
+    state.completedLessonIds = (completedIds || []).map(Number);
     state.activeClassroomContentsMap = {};
     (contents || []).forEach(item => {
       state.activeClassroomContentsMap[item.id] = item;
@@ -748,8 +781,7 @@ async function openClassroomPlayer(enrollmentId, courseId, courseTitle, currentP
 
     if (state.activeClassroomContents.length > 0) {
       // Pick first incomplete lesson if any, or first lesson
-      const completedIds = getCompletedLessonIds(enrollmentId);
-      const firstIncomplete = state.activeClassroomContents.find(c => !completedIds.includes(Number(c.id)));
+      const firstIncomplete = state.activeClassroomContents.find(c => !state.completedLessonIds.includes(Number(c.id)));
       selectClassroomLesson(firstIncomplete || state.activeClassroomContents[0]);
     } else {
       document.getElementById('lessonDisplayContainer').innerHTML = `
@@ -1029,79 +1061,73 @@ function openLessonExternalSource(lessonId) {
   markLessonCompletedAndAdvance(lessonId, true);
 }
 
-// Automatically Marks Lesson Complete, Calculates Progress %, Persists to Backend, and Advances
+// Automatically Marks Lesson Complete in MySQL, Syncs Progress %, and Advances
 async function markLessonCompletedAndAdvance(lessonId, isFromExternalOpen = false) {
   if (!state.activeEnrollment) return;
   const enrollmentId = state.activeEnrollment.id;
 
-  const completedList = saveCompletedLessonId(enrollmentId, lessonId);
-  const totalCount = (state.activeClassroomContents && state.activeClassroomContents.length > 0)
-    ? state.activeClassroomContents.length
-    : 1;
-
-  // Compute progress: completed / total * 100
-  let newPercent = Math.min(100, Math.round((completedList.length / totalCount) * 100));
-  if (completedList.length >= totalCount) {
-    newPercent = 100;
-  }
-
-  // Ensure progress never drops below previous enrollment progress
-  if (state.activeEnrollment.progress && state.activeEnrollment.progress > newPercent) {
-    newPercent = state.activeEnrollment.progress;
-  }
-
   try {
-    // Persist to backend database via PUT /enrollments/{id}/progress
-    await apiRequest(`/enrollments/${enrollmentId}/progress?progress=${newPercent}`, {
-      method: 'PUT'
+    // Persist per-lesson completion and recalculate progress server-side
+    const res = await apiRequest(`/enrollments/${enrollmentId}/lessons/${lessonId}/complete`, {
+      method: 'POST'
     });
 
-    state.activeEnrollment.progress = newPercent;
-    document.getElementById('classroomProgressPercent').innerText = `${newPercent}%`;
-    document.getElementById('classroomProgressBar').style.width = `${newPercent}%`;
-
-    // Re-render playlist to show new checkmark
-    renderClassroomPlaylist(state.activeClassroomContents);
-
-    if (newPercent >= 100) {
-      showToast('🎉 Course 100% Completed!', "You've completed all coursework! Your official verified certificate is unlocked.", 'success');
-      const certBtn = document.getElementById('classroomCertUnlockBtn');
-      if (certBtn) certBtn.style.display = 'inline-flex';
-    } else {
-      if (isFromExternalOpen) {
-        showToast('Resource Opened & Saved', `Progress automatically recorded: ${newPercent}%!`, 'success');
-      } else {
-        showToast('Lesson Completed', `Progress advanced to ${newPercent}%.`, 'success');
-      }
-    }
-
-    // Refresh student dashboard if currently in student view
-    if (state.activeView === 'student' && state.currentUser?.profileId) {
-      apiRequest(`/students/${state.currentUser.profileId}/progress`).then(p => {
-        state.studentProgress = p;
-        renderStudentActiveCourses();
-        renderStudentCompletedCourses();
-        renderStudentHistoryTable();
-      }).catch(() => {});
-    }
-
-    // Advance to next lesson if not from external window open
-    if (!isFromExternalOpen && state.activeClassroomContents) {
-      const idx = state.activeClassroomContents.findIndex(c => Number(c.id) === Number(lessonId));
-      if (idx !== -1 && idx + 1 < state.activeClassroomContents.length) {
-        selectClassroomLesson(state.activeClassroomContents[idx + 1]);
-      } else {
-        const currentItem = state.activeClassroomContents.find(c => Number(c.id) === Number(lessonId));
-        if (currentItem) selectClassroomLesson(currentItem);
-      }
-    } else {
-      // Re-render current item so its "Completed" badge shows immediately
-      const currentItem = state.activeClassroomContents.find(c => Number(c.id) === Number(lessonId));
-      if (currentItem) selectClassroomLesson(currentItem);
-    }
+    applyLessonProgressUpdate(res, lessonId, isFromExternalOpen);
   } catch (err) {
     console.error('Failed to update progress', err);
     showToast('Progress Error', err.message, 'error');
+  }
+}
+
+function applyLessonProgressUpdate(res, lessonId, isFromExternalOpen = false, customToast = null) {
+  const newPercent = res.progressPercentage ?? state.activeEnrollment.progress;
+  state.completedLessonIds = (res.completedLessonIds || []).map(Number);
+  state.activeEnrollment.progress = newPercent;
+
+  document.getElementById('classroomProgressPercent').innerText = `${newPercent}%`;
+  document.getElementById('classroomProgressBar').style.width = `${newPercent}%`;
+
+  // Re-render playlist to show updated checkmarks
+  renderClassroomPlaylist(state.activeClassroomContents);
+
+  if (customToast) {
+    showToast(customToast.title, customToast.message, customToast.type || 'success');
+  } else if (newPercent >= 100) {
+    showToast('🎉 Course 100% Completed!', "You've completed all coursework! Your official verified certificate is unlocked.", 'success');
+  } else if (isFromExternalOpen) {
+    showToast('Resource Opened & Saved', `Progress automatically recorded: ${newPercent}%!`, 'success');
+  } else {
+    showToast('Lesson Completed', `Progress advanced to ${newPercent}%.`, 'success');
+  }
+
+  if (newPercent >= 100) {
+    const certBtn = document.getElementById('classroomCertUnlockBtn');
+    if (certBtn) certBtn.style.display = 'inline-flex';
+  }
+
+  // Refresh student dashboard if currently in student view
+  if (state.activeView === 'student' && state.currentUser?.profileId) {
+    apiRequest(`/students/${state.currentUser.profileId}/progress`).then(p => {
+      state.studentProgress = p;
+      renderStudentActiveCourses();
+      renderStudentCompletedCourses();
+      renderStudentHistoryTable();
+    }).catch(() => {});
+  }
+
+  // Advance to next lesson if not from external window open
+  if (!isFromExternalOpen && state.activeClassroomContents) {
+    const idx = state.activeClassroomContents.findIndex(c => Number(c.id) === Number(lessonId));
+    if (idx !== -1 && idx + 1 < state.activeClassroomContents.length) {
+      selectClassroomLesson(state.activeClassroomContents[idx + 1]);
+    } else {
+      const currentItem = state.activeClassroomContents.find(c => Number(c.id) === Number(lessonId));
+      if (currentItem) selectClassroomLesson(currentItem);
+    }
+  } else {
+    // Re-render current item so its "Completed" badge shows immediately
+    const currentItem = state.activeClassroomContents.find(c => Number(c.id) === Number(lessonId));
+    if (currentItem) selectClassroomLesson(currentItem);
   }
 }
 
@@ -1112,18 +1138,18 @@ async function submitInteractiveQuiz(lessonId) {
     return;
   }
 
-  const isCorrect = selected.value === 'correct';
-  const score = isCorrect ? 95.0 : 70.0;
-
   try {
-    await apiRequest(`/enrollments/${state.activeEnrollment.id}/score?score=${score}`, {
-      method: 'POST'
+    // Server computes the score and persists both grade and lesson completion
+    const res = await apiRequest(`/enrollments/${state.activeEnrollment.id}/lessons/${lessonId}/quiz`, {
+      method: 'POST',
+      body: JSON.stringify({ selectedOption: selected.value })
     });
 
-    // Mark quiz lesson completed & advance progress
-    await markLessonCompletedAndAdvance(lessonId);
-
-    showToast('Assessment Completed', `Score recorded: ${score}% (${isCorrect ? 'Grade: A (Excellent)' : 'Grade: C (Pass)'}).`, 'success');
+    applyLessonProgressUpdate(res, lessonId, false, {
+      title: 'Assessment Completed',
+      message: `Score recorded: ${res.score}% (${res.grade || 'Graded'}).`,
+      type: 'success'
+    });
   } catch (err) {
     showToast('Submission Notice', err.message, 'warning');
   }

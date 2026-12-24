@@ -75,8 +75,12 @@ public class SecurityConfig {
                                 "/favicon.ico"
                         ).permitAll()
                         .requestMatchers("/auth/me").authenticated()
-                        // Public catalog browsing
+                        // Instructor/Admin quiz management (must come BEFORE public GET /courses/**)
+                        .requestMatchers(HttpMethod.GET, "/courses/content/*/quiz-questions/manage").hasAnyAuthority("ROLE_INSTRUCTOR", "ROLE_ADMIN")
+                        // Public catalog browsing & certificate verification
                         .requestMatchers(HttpMethod.GET, "/courses/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/certificates/verify/**").permitAll()
+                        .requestMatchers("/certificates/**").authenticated()
                         // Only Instructors / Admin can create, modify, delete courses and course content
                         .requestMatchers(HttpMethod.POST, "/courses/**").hasAnyAuthority("ROLE_INSTRUCTOR", "ROLE_ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/courses/**").hasAnyAuthority("ROLE_INSTRUCTOR", "ROLE_ADMIN")

@@ -24,6 +24,12 @@ const state = {
   activeClassroomContents: [],
   activeClassroomContentsMap: {},
   activeCurriculumItemsMap: {},
+  coursesMap: {},
+  studentCoursesMap: {},
+  instructorCoursesMap: {},
+  instructorStudentsMap: {},
+  activeQuizQuestions: [],
+  activeQuizManagerContentId: null,
   completedLessonIds: [],
   sessionExpiredHandling: false,
   notifications: []
@@ -357,14 +363,39 @@ async function loadCourses() {
     }
     if (params.toString()) url += `?${params.toString()}`;
 
-    const courses = await apiRequest(url);
-    state.courses = courses;
+    const [courses, stats] = await Promise.all([
+      apiRequest(url),
+      apiRequest('/courses/stats').catch(() => null)
+    ]);
+    state.courses = courses || [];
+    state.coursesMap = {};
+    state.courses.forEach(c => { state.coursesMap[c.id] = c; });
+
+    if (stats) {
+      const elCourses = document.getElementById('statTotalCourses');
+      const elLessons = document.getElementById('statTotalLessons');
+      const elStudents = document.getElementById('statTotalStudents');
+      const elCerts = document.getElementById('statCompletedEnrollments');
+      if (elCourses) elCourses.innerText = stats.totalCourses;
+      if (elLessons) elLessons.innerText = stats.totalLessons;
+      if (elStudents) elStudents.innerText = stats.totalStudents;
+      if (elCerts) elCerts.innerText = stats.completedEnrollments;
+    }
+
     renderCoursesGrid();
     renderCategoryPills();
   } catch (err) {
     console.error('Failed to load courses', err);
     showToast('Error', 'Unable to retrieve course catalog.', 'error');
   }
+}
+
+function formatDurationMinutes(totalMins) {
+  if (!totalMins || totalMins <= 0) return 'Self-paced';
+  if (totalMins < 60) return `${totalMins} mins`;
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs} hr${hrs > 1 ? 's' : ''}`;
 }
 
 function renderCategoryPills() {
@@ -410,35 +441,38 @@ function renderCoursesGrid() {
 
   grid.innerHTML = state.courses.map((course, idx) => {
     const bgGrad = gradients[idx % gradients.length];
-    const contentCount = course.contents ? course.contents.length : 3;
+    const contents = Array.isArray(course.contents) ? course.contents : [];
+    const contentCount = contents.length;
+    const totalMinutes = contents.reduce((sum, item) => sum + (Number(item.durationMinutes) || 0), 0);
+    const durationLabel = formatDurationMinutes(totalMinutes);
 
     return `
       <div class="course-card-pro">
         <div class="course-card-banner" style="background: ${bgGrad};">
           <span class="course-badge-category">${escapeHtml(course.category || 'General')}</span>
-          <span style="color: white; font-size: 1.25rem;">★ 4.9</span>
+          <span style="color: white; font-size: 0.82rem; font-weight: 700;">${contentCount} ${contentCount === 1 ? 'Module' : 'Modules'}</span>
         </div>
         <div class="course-card-body">
           <h3 class="course-card-title">${escapeHtml(course.title)}</h3>
           <p class="course-card-description">${escapeHtml(course.description || 'Comprehensive curriculum covering practical implementation and core principles.')}</p>
           
           <div class="course-instructor-row">
-            <div class="instructor-avatar-mini">${(course.instructor || 'I')[0].toUpperCase()}</div>
+            <div class="instructor-avatar-mini">${escapeHtml((course.instructor || 'I')[0].toUpperCase())}</div>
             <span class="instructor-name-label">Instructor: <strong>${escapeHtml(course.instructor || 'Staff')}</strong></span>
           </div>
 
           <div class="course-meta-tags">
             <div class="course-meta-item">
               <span>📚</span>
-              <span>${contentCount} Lessons</span>
+              <span>${contentCount} ${contentCount === 1 ? 'Lesson' : 'Lessons'}</span>
             </div>
             <div class="course-meta-item">
               <span>⏱</span>
-              <span>Approx. 4 hrs</span>
+              <span>${durationLabel}</span>
             </div>
             <div class="course-meta-item">
               <span>📜</span>
-              <span>Certificate</span>
+              <span>Verified Cert</span>
             </div>
           </div>
 
@@ -446,7 +480,7 @@ function renderCoursesGrid() {
             <button class="btn-solid-primary" style="flex: 1;" onclick="handleEnrollClick(${course.id})">
               Enroll Now
             </button>
-            <button class="btn-solid-secondary" onclick="openCurriculumPreview(${course.id}, '${escapeHtml(course.title)}')">
+            <button class="btn-solid-secondary" onclick="openCurriculumPreviewById(${course.id})">
               Syllabus
             </button>
           </div>
@@ -529,6 +563,8 @@ function renderStudentActiveCourses() {
   if (!container) return;
 
   const activeCourses = (state.studentProgress?.courses || []).filter(c => c.status === 'ONGOING');
+  state.studentCoursesMap = {};
+  (state.studentProgress?.courses || []).forEach(c => { state.studentCoursesMap[c.enrollmentId] = c; });
 
   if (activeCourses.length === 0) {
     container.innerHTML = `
@@ -561,13 +597,19 @@ function renderStudentActiveCourses() {
       </div>
 
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: auto;">
-        <span style="font-size: 0.8rem; color: var(--slate-500);">Grade: <strong>${c.grade || 'In Progress'}</strong></span>
-        <button class="btn-solid-primary" onclick="openClassroomPlayer(${c.enrollmentId}, ${c.courseId}, '${escapeHtml(c.courseTitle)}', ${c.progressPercentage})">
+        <span style="font-size: 0.8rem; color: var(--slate-500);">Grade: <strong>${escapeHtml(c.grade || 'In Progress')}</strong></span>
+        <button class="btn-solid-primary" onclick="openClassroomPlayerByEnrollment(${c.enrollmentId})">
           Resume Course ➔
         </button>
       </div>
     </div>
   `).join('');
+}
+
+function openClassroomPlayerByEnrollment(enrollmentId) {
+  const c = state.studentCoursesMap[enrollmentId];
+  if (!c) return;
+  openClassroomPlayer(c.enrollmentId, c.courseId, c.courseTitle, c.progressPercentage);
 }
 
 function renderStudentCompletedCourses() {
@@ -593,21 +635,21 @@ function renderStudentCompletedCourses() {
         <span class="badge-pill badge-completed">✓ Completed</span>
       </div>
       <h3 style="font-size: 1.15rem; font-weight: 700; color: var(--slate-900); margin-bottom: 0.4rem;">${escapeHtml(c.courseTitle)}</h3>
-      <p style="font-size: 0.85rem; color: var(--slate-500); margin-bottom: 1rem;">Completion Date: <strong>${c.completionDate || 'Recent'}</strong></p>
+      <p style="font-size: 0.85rem; color: var(--slate-500); margin-bottom: 1rem;">Completion Date: <strong>${escapeHtml(c.completionDate || 'Recent')}</strong></p>
 
       <div style="background: var(--slate-50); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.85rem; margin-bottom: 1.25rem;">
         <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
           <span>Final Score:</span>
-          <strong>${c.score != null ? c.score + '%' : '100%'}</strong>
+          <strong>${c.score != null ? c.score + '%' : 'N/A'}</strong>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-top: 0.3rem;">
           <span>Honors Grade:</span>
-          <strong style="color: var(--accent-emerald);">${c.grade || 'A (Excellent)'}</strong>
+          <strong style="color: var(--accent-emerald);">${escapeHtml(c.grade || 'Completed (Pass)')}</strong>
         </div>
       </div>
 
       <button class="btn-solid-secondary" style="width: 100%; border-color: var(--primary-500); color: var(--primary-600);"
-              onclick="showCertificateModal('${escapeHtml(c.courseTitle)}', '${c.completionDate || 'November 2026'}', '${c.grade || 'A (Excellent)'}')">
+              onclick="showCertificateModal(${c.enrollmentId})">
         📜 View Official Certificate
       </button>
     </div>
@@ -1006,24 +1048,10 @@ function selectClassroomLesson(item) {
           <h4 style="font-weight: 800; font-size: 1.15rem; color: var(--slate-900);">📝 Assessment: ${escapeHtml(item.title)}</h4>
           ${completed ? `<span class="lesson-badge-completed">✓ Completed</span>` : `<span class="badge-pill badge-ongoing">Graded</span>`}
         </div>
-        <p style="color: var(--slate-600); font-size: 0.9rem; margin-bottom: 1.25rem;">${escapeHtml(item.description || 'Select the correct answer below to test your understanding.')}</p>
+        <p style="color: var(--slate-600); font-size: 0.9rem; margin-bottom: 1.25rem;">${escapeHtml(item.description || 'Answer all questions below to record your verified score.')}</p>
 
-        <div style="background: white; border: 1px solid var(--border-subtle); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem;">
-          <strong style="display: block; font-size: 0.95rem; margin-bottom: 0.85rem; color: var(--slate-900);">
-            ${escapeHtml(item.quizQuestions || 'Q1: Which architecture component manages role-based endpoint authorization in Spring Security?')}
-          </strong>
-          <label class="quiz-option-label">
-            <input type="radio" name="quizChoice" value="correct">
-            <span>A) SecurityFilterChain &amp; AuthorizationManager</span>
-          </label>
-          <label class="quiz-option-label">
-            <input type="radio" name="quizChoice" value="wrong1">
-            <span>B) ApplicationContextEventListener</span>
-          </label>
-          <label class="quiz-option-label">
-            <input type="radio" name="quizChoice" value="wrong2">
-            <span>C) GenericServletWrapper</span>
-          </label>
+        <div id="dynamicQuizQuestionsContainer" style="display: flex; flex-direction: column; gap: 1rem; margin-bottom: 1.25rem;">
+          <div style="text-align: center; padding: 1.5rem; color: var(--slate-500);">Loading quiz questions...</div>
         </div>
 
         <div style="display: flex; gap: 0.75rem;">
@@ -1036,9 +1064,60 @@ function selectClassroomLesson(item) {
         </div>
       </div>
     `;
+    container.innerHTML = contentHtml;
+    loadQuizQuestionsForLesson(item);
+    return;
   }
 
   container.innerHTML = contentHtml;
+}
+
+async function loadQuizQuestionsForLesson(item) {
+  const box = document.getElementById('dynamicQuizQuestionsContainer');
+  if (!box) return;
+  try {
+    const questions = await apiRequest(`/courses/content/${item.id}/quiz-questions`);
+    state.activeQuizQuestions = questions || [];
+
+    if (state.activeQuizQuestions.length > 0) {
+      box.innerHTML = state.activeQuizQuestions.map((q, idx) => {
+        const opts = [
+          { key: 'A', val: q.optionA },
+          { key: 'B', val: q.optionB },
+          { key: 'C', val: q.optionC },
+          { key: 'D', val: q.optionD }
+        ].filter(o => o.val != null && o.val.trim() !== '');
+
+        return `
+          <div style="background: white; border: 1px solid var(--border-subtle); border-radius: 10px; padding: 1.25rem;">
+            <strong style="display: block; font-size: 0.95rem; margin-bottom: 0.85rem; color: var(--slate-900);">
+              Q${idx + 1}: ${escapeHtml(q.questionText)}
+            </strong>
+            ${opts.map(o => `
+              <label class="quiz-option-label">
+                <input type="radio" name="quizQ_${q.id}" value="${o.key}">
+                <span>${o.key}) ${escapeHtml(o.val)}</span>
+              </label>
+            `).join('')}
+          </div>
+        `;
+      }).join('');
+    } else {
+      // Fallback if an instructor created a QUIZ lesson without adding structured questions yet
+      box.innerHTML = `
+        <div style="background: white; border: 1px solid var(--border-subtle); border-radius: 10px; padding: 1.25rem;">
+          <strong style="display: block; font-size: 0.95rem; margin-bottom: 0.85rem; color: var(--slate-900);">
+            ${escapeHtml(item.quizQuestions || 'No structured questions have been added to this quiz yet.')}
+          </strong>
+          <p style="font-size: 0.84rem; color: var(--slate-500); margin: 0;">
+            Ask your instructor to add questions using the Quiz Manager, or click "Skip / Mark Complete" to proceed.
+          </p>
+        </div>
+      `;
+    }
+  } catch (err) {
+    box.innerHTML = `<div style="color: #dc2626; padding: 1rem;">Unable to load quiz questions: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 // Opens External Source Synchronously (Preventing Browser Popup Blockers) and Updates Progress
@@ -1132,22 +1211,36 @@ function applyLessonProgressUpdate(res, lessonId, isFromExternalOpen = false, cu
 }
 
 async function submitInteractiveQuiz(lessonId) {
-  const selected = document.querySelector('input[name="quizChoice"]:checked');
-  if (!selected) {
-    showToast('Selection Required', 'Please select an answer choice before submitting.', 'warning');
-    return;
+  const questions = state.activeQuizQuestions || [];
+  if (questions.length === 0) {
+    showToast('Notice', 'No graded questions configured yet. Marking lesson complete.', 'info');
+    return markLessonCompletedAndAdvance(lessonId);
+  }
+
+  const answers = {};
+  for (const q of questions) {
+    const selected = document.querySelector(`input[name="quizQ_${q.id}"]:checked`);
+    if (!selected) {
+      showToast('Incomplete Quiz', 'Please answer every question before submitting.', 'warning');
+      return;
+    }
+    answers[q.id] = selected.value;
   }
 
   try {
-    // Server computes the score and persists both grade and lesson completion
+    // Server grades answers against stored correctOption and persists score + completion
     const res = await apiRequest(`/enrollments/${state.activeEnrollment.id}/lessons/${lessonId}/quiz`, {
       method: 'POST',
-      body: JSON.stringify({ selectedOption: selected.value })
+      body: JSON.stringify({ answers })
     });
 
+    const summary = res.totalQuestions
+      ? `${res.correctCount}/${res.totalQuestions} correct — Score: ${res.score}% (${res.grade || 'Graded'})`
+      : `Score recorded: ${res.score}% (${res.grade || 'Graded'})`;
+
     applyLessonProgressUpdate(res, lessonId, false, {
-      title: 'Assessment Completed',
-      message: `Score recorded: ${res.score}% (${res.grade || 'Graded'}).`,
+      title: 'Assessment Graded',
+      message: summary,
       type: 'success'
     });
   } catch (err) {
@@ -1157,25 +1250,73 @@ async function submitInteractiveQuiz(lessonId) {
 
 function openCompletedCertificateFromPlayer() {
   if (!state.activeEnrollment) return;
-  const courseTitle = state.activeEnrollment.title;
+  const enrollmentId = state.activeEnrollment.id;
   closeClassroomPlayer();
-  showCertificateModal(courseTitle, 'Completed Today', 'A (Excellent)');
+  showCertificateModal(enrollmentId);
 }
 
-// Certificate Generator Modal
-function showCertificateModal(courseTitle, completionDate, grade) {
-  const studentName = state.currentUser?.name || 'Verified Student';
-  document.getElementById('certStudentNameDisplay').innerText = studentName;
-  document.getElementById('certCourseTitleDisplay').innerText = courseTitle;
-  document.getElementById('certDateDisplay').innerText = completionDate;
-  document.getElementById('certGradeDisplay').innerText = grade;
-  document.getElementById('certIdDisplay').innerText = `EDU-${Math.floor(100000 + Math.random() * 900000)}`;
+// Real Persisted Certificate Modal
+async function showCertificateModal(enrollmentId) {
+  try {
+    const cert = await apiRequest(`/certificates/enrollment/${enrollmentId}`);
+    document.getElementById('certStudentNameDisplay').innerText = cert.studentName || 'Verified Student';
+    document.getElementById('certCourseTitleDisplay').innerText = cert.courseTitle || 'Completed Course';
+    document.getElementById('certDateDisplay').innerText = cert.issuedDate || 'Issued';
+    document.getElementById('certGradeDisplay').innerText = cert.grade || (cert.score != null ? `${cert.score}%` : 'Pass');
+    document.getElementById('certIdDisplay').innerText = cert.verificationCode;
 
-  document.getElementById('certificateModalBackdrop').classList.add('active');
+    document.getElementById('certificateModalBackdrop').classList.add('active');
+  } catch (err) {
+    showToast('Certificate Unavailable', err.message, 'warning');
+  }
 }
 
 function closeCertificateModal() {
   document.getElementById('certificateModalBackdrop').classList.remove('active');
+}
+
+// Public Certificate Verification Modal
+function openVerifyCertModal() {
+  document.getElementById('verifyCertCodeInput').value = '';
+  const box = document.getElementById('verifyCertResultBox');
+  box.style.display = 'none';
+  box.innerHTML = '';
+  document.getElementById('verifyCertModalBackdrop').classList.add('active');
+}
+
+function closeVerifyCertModal() {
+  document.getElementById('verifyCertModalBackdrop').classList.remove('active');
+}
+
+async function handleVerifyCertificate(e) {
+  if (e) e.preventDefault();
+  const code = document.getElementById('verifyCertCodeInput').value.trim();
+  const box = document.getElementById('verifyCertResultBox');
+  if (!code) return;
+
+  try {
+    const cert = await apiRequest(`/certificates/verify/${encodeURIComponent(code)}`);
+    box.style.display = 'block';
+    box.innerHTML = `
+      <div style="background: #f0fdf4; border: 1px solid #86efac; border-radius: 12px; padding: 1.15rem;">
+        <div style="font-weight: 800; color: #166534; margin-bottom: 0.6rem;">✓ Verified Authentic Credential</div>
+        <div style="font-size: 0.88rem; color: var(--slate-700); line-height: 1.7;">
+          <div><strong>Code:</strong> ${escapeHtml(cert.verificationCode)}</div>
+          <div><strong>Learner:</strong> ${escapeHtml(cert.studentName)}</div>
+          <div><strong>Course:</strong> ${escapeHtml(cert.courseTitle)}</div>
+          <div><strong>Instructor:</strong> ${escapeHtml(cert.instructorName || 'EduHub Faculty')}</div>
+          <div><strong>Issued:</strong> ${escapeHtml(cert.issuedDate)} • <strong>Grade:</strong> ${escapeHtml(cert.grade || 'Pass')}</div>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    box.style.display = 'block';
+    box.innerHTML = `
+      <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; padding: 1rem; color: #991b1b; font-size: 0.9rem;">
+        ✕ ${escapeHtml(err.message || 'Certificate not found.')}
+      </div>
+    `;
+  }
 }
 
 // ============================================================================
@@ -1229,6 +1370,8 @@ function switchInstructorTab(tabName) {
 function renderInstructorCoursesTable() {
   const tbody = document.getElementById('instructorCoursesTableBody');
   if (!tbody) return;
+  state.instructorCoursesMap = {};
+  (state.instructorCourses || []).forEach(c => { state.instructorCoursesMap[c.id] = c; });
 
   if (state.instructorCourses.length === 0) {
     tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 3rem; color: var(--slate-500);">No courses published yet. Click "+ Create New Course" to begin teaching!</td></tr>`;
@@ -1240,12 +1383,20 @@ function renderInstructorCoursesTable() {
       <td><strong>#${c.id}</strong></td>
       <td><strong>${escapeHtml(c.title)}</strong></td>
       <td><span class="course-badge-category">${escapeHtml(c.category || 'General')}</span></td>
-      <td style="max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--slate-500);">${escapeHtml(c.description || '')}</td>
+      <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--slate-500);">${escapeHtml(c.description || '')}</td>
       <td><strong>${c.contents ? c.contents.length : 0}</strong> items</td>
       <td>
-        <button class="btn-solid-secondary" style="padding: 0.4rem 0.85rem; font-size: 0.82rem;" onclick="openCurriculumBuilder(${c.id}, '${escapeHtml(c.title)}')">
-          ⚙ Manage Curriculum
-        </button>
+        <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+          <button class="btn-solid-secondary" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="openCurriculumBuilderById(${c.id})">
+            ⚙ Curriculum
+          </button>
+          <button class="btn-solid-secondary" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="openEditCourseModal(${c.id})">
+            ✏ Edit
+          </button>
+          <button class="btn-danger-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="deleteInstructorCourse(${c.id})">
+            Delete
+          </button>
+        </div>
       </td>
     </tr>
   `).join('');
@@ -1254,6 +1405,8 @@ function renderInstructorCoursesTable() {
 function renderInstructorStudentsTable() {
   const tbody = document.getElementById('instructorStudentsTableBody');
   if (!tbody) return;
+  state.instructorStudentsMap = {};
+  (state.instructorStudents || []).forEach(p => { state.instructorStudentsMap[p.enrollmentId] = p; });
 
   if (state.instructorStudents.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 3rem; color: var(--slate-500);">No student enrollments registered yet.</td></tr>`;
@@ -1267,8 +1420,8 @@ function renderInstructorStudentsTable() {
         <strong>${escapeHtml(p.studentName)}</strong>
         <div style="font-size: 0.78rem; color: var(--slate-500);">${escapeHtml(p.studentEmail)}</div>
       </td>
-      <td>${p.enrollmentDate || '-'}</td>
-      <td><span class="badge-pill ${p.status === 'COMPLETED' ? 'badge-completed' : 'badge-ongoing'}">${p.status}</span></td>
+      <td>${escapeHtml(p.enrollmentDate || '-')}</td>
+      <td><span class="badge-pill ${p.status === 'COMPLETED' ? 'badge-completed' : 'badge-ongoing'}">${escapeHtml(p.status)}</span></td>
       <td>
         <div class="progress-container-inline">
           <div style="font-size: 0.78rem; font-weight: 700;">${p.progressPercentage}%</div>
@@ -1277,10 +1430,10 @@ function renderInstructorStudentsTable() {
           </div>
         </div>
       </td>
-      <td><strong style="color: var(--primary-700);">${p.grade || 'Pending'}</strong></td>
+      <td><strong style="color: var(--primary-700);">${escapeHtml(p.grade || 'Pending')}</strong></td>
       <td>
         <div style="display: flex; gap: 0.4rem; align-items: center;">
-          <input type="number" min="0" max="100" id="gradeScoreInput_${p.enrollmentId}" value="${p.score || ''}" placeholder="0-100"
+          <input type="number" min="0" max="100" id="gradeScoreInput_${p.enrollmentId}" value="${p.score != null ? p.score : ''}" placeholder="0-100"
                  style="width: 70px; padding: 0.35rem 0.5rem; border: 1px solid var(--border-subtle); border-radius: 6px; font-size: 0.85rem;">
           <button class="btn-solid-primary" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" onclick="saveInstructorGrade(${p.enrollmentId})">
             Save
@@ -1288,12 +1441,18 @@ function renderInstructorStudentsTable() {
         </div>
       </td>
       <td>
-        <button class="btn-solid-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" onclick="sendSingleStudentReminder('${escapeHtml(p.studentEmail)}', '${escapeHtml(p.courseTitle)}')">
+        <button class="btn-solid-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" onclick="sendSingleStudentReminderByEnrollment(${p.enrollmentId})">
           🔔 Ping
         </button>
       </td>
     </tr>
   `).join('');
+}
+
+function sendSingleStudentReminderByEnrollment(enrollmentId) {
+  const p = state.instructorStudentsMap[enrollmentId];
+  if (!p) return;
+  sendSingleStudentReminder(p.studentEmail, p.courseTitle);
 }
 
 async function saveInstructorGrade(enrollmentId) {
@@ -1336,8 +1495,26 @@ async function sendSingleStudentReminder(studentEmail, courseTitle) {
   }
 }
 
-// Course Creator Modal
+// Course Creator / Editor Modal
 function openCreateCourseModal() {
+  document.getElementById('editingCourseId').value = '';
+  document.getElementById('courseModalHeading').innerText = 'Create New Course';
+  document.getElementById('courseModalSubmitBtn').innerText = 'Publish Course';
+  document.getElementById('newCourseTitleInput').value = '';
+  document.getElementById('newCourseCategorySelect').value = 'Software Engineering';
+  document.getElementById('newCourseDescInput').value = '';
+  document.getElementById('createCourseModalBackdrop').classList.add('active');
+}
+
+function openEditCourseModal(courseId) {
+  const c = state.instructorCoursesMap[courseId];
+  if (!c) return;
+  document.getElementById('editingCourseId').value = c.id;
+  document.getElementById('courseModalHeading').innerText = `Edit Course #${c.id}`;
+  document.getElementById('courseModalSubmitBtn').innerText = 'Save Changes';
+  document.getElementById('newCourseTitleInput').value = c.title || '';
+  document.getElementById('newCourseCategorySelect').value = c.category || 'Software Engineering';
+  document.getElementById('newCourseDescInput').value = c.description || '';
   document.getElementById('createCourseModalBackdrop').classList.add('active');
 }
 
@@ -1347,6 +1524,7 @@ function closeCreateCourseModal() {
 
 async function handleCreateCourseSubmit(e) {
   if (e) e.preventDefault();
+  const editingId = document.getElementById('editingCourseId').value;
   const title = document.getElementById('newCourseTitleInput').value.trim();
   const category = document.getElementById('newCourseCategorySelect').value;
   const description = document.getElementById('newCourseDescInput').value.trim();
@@ -1357,18 +1535,40 @@ async function handleCreateCourseSubmit(e) {
   }
 
   try {
-    await apiRequest('/courses', {
-      method: 'POST',
-      body: JSON.stringify({
-        title,
-        category,
-        description,
-        instructor: state.currentUser ? state.currentUser.name : 'Instructor'
-      })
-    });
+    if (editingId) {
+      await apiRequest(`/courses/${editingId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ title, category, description })
+      });
+      showToast('Course Updated', 'Course details saved and enrolled students notified.', 'success');
+    } else {
+      await apiRequest('/courses', {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          category,
+          description,
+          instructor: state.currentUser ? state.currentUser.name : 'Instructor'
+        })
+      });
+      showToast('Course Published!', 'All students on the platform have been notified.', 'success');
+    }
 
     closeCreateCourseModal();
-    showToast('Course Published!', 'All students on the platform have been notified.', 'success');
+    loadInstructorStudio();
+  } catch (err) {
+    showToast('Error', err.message, 'error');
+  }
+}
+
+async function deleteInstructorCourse(courseId) {
+  const c = state.instructorCoursesMap[courseId];
+  const label = c ? `"${c.title}"` : `Course #${courseId}`;
+  if (!confirm(`Delete ${label} and all its lessons, quizzes, and enrollments?`)) return;
+
+  try {
+    await apiRequest(`/courses/${courseId}`, { method: 'DELETE' });
+    showToast('Course Deleted', `${label} has been removed.`, 'info');
     loadInstructorStudio();
   } catch (err) {
     showToast('Error', err.message, 'error');
@@ -1376,15 +1576,49 @@ async function handleCreateCourseSubmit(e) {
 }
 
 // Curriculum Manager Drawer
+function openCurriculumBuilderById(courseId) {
+  const c = state.instructorCoursesMap[courseId];
+  openCurriculumBuilder(courseId, c ? c.title : `Course #${courseId}`);
+}
+
 async function openCurriculumBuilder(courseId, courseTitle) {
   state.activeCurriculumCourseId = courseId;
   document.getElementById('curriculumModalTitle').innerText = `Curriculum Builder: ${courseTitle}`;
+  resetContentForm();
   await reloadCurriculumList(courseId);
   document.getElementById('curriculumModalBackdrop').classList.add('active');
 }
 
 function closeCurriculumBuilder() {
   document.getElementById('curriculumModalBackdrop').classList.remove('active');
+  resetContentForm();
+  if (state.activeView === 'instructor') loadInstructorStudio();
+}
+
+function resetContentForm() {
+  document.getElementById('editingContentId').value = '';
+  document.getElementById('contentFormHeading').innerText = '+ Assign New Material (Video, PDF, Quiz)';
+  document.getElementById('contentSubmitBtn').innerText = 'Add Material to Curriculum';
+  document.getElementById('cancelEditContentBtn').style.display = 'none';
+  document.getElementById('newContentTitleInput').value = '';
+  document.getElementById('newContentTypeSelect').value = 'VIDEO';
+  document.getElementById('newContentUrlInput').value = '';
+  document.getElementById('newContentQuizInput').value = '';
+  document.getElementById('newContentDurationInput').value = 30;
+}
+
+function editCurriculumItem(contentId) {
+  const item = state.activeCurriculumItemsMap[contentId];
+  if (!item) return;
+  document.getElementById('editingContentId').value = item.id;
+  document.getElementById('contentFormHeading').innerText = `Edit Material: ${item.title}`;
+  document.getElementById('contentSubmitBtn').innerText = 'Save Material Changes';
+  document.getElementById('cancelEditContentBtn').style.display = 'inline-flex';
+  document.getElementById('newContentTitleInput').value = item.title || '';
+  document.getElementById('newContentTypeSelect').value = item.contentType || 'VIDEO';
+  document.getElementById('newContentUrlInput').value = item.url || '';
+  document.getElementById('newContentQuizInput').value = item.description || item.quizQuestions || '';
+  document.getElementById('newContentDurationInput').value = item.durationMinutes || 30;
 }
 
 async function reloadCurriculumList(courseId) {
@@ -1414,15 +1648,23 @@ async function reloadCurriculumList(courseId) {
               <span class="badge-pill badge-ongoing" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">${item.contentType}</span>
             </div>
             <div style="font-size: 0.78rem; color: var(--slate-500); margin-top: 0.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-              ${item.durationMinutes || 30} mins ${item.url ? `• <span style="color: var(--primary-600);">${escapeHtml(item.url.substring(0, 45))}...</span>` : ''}
+              ${item.durationMinutes || 30} mins ${item.url ? `• <span style="color: var(--primary-600);">${escapeHtml(item.url.substring(0, 40))}</span>` : ''}
             </div>
           </div>
         </div>
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-          <button class="btn-solid-secondary" style="padding: 0.4rem 0.8rem; font-size: 0.82rem; font-weight: 700;" onclick="testInstructorMaterialById(${item.id})">
-            👁 Test / Play
+        <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+          ${item.contentType === 'QUIZ' ? `
+            <button class="btn-solid-primary" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" onclick="openQuizManagerModal(${item.id})">
+              ❓ Questions
+            </button>
+          ` : ''}
+          <button class="btn-solid-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.78rem; font-weight: 700;" onclick="testInstructorMaterialById(${item.id})">
+            👁 Preview
           </button>
-          <button class="btn-danger-outline" style="padding: 0.4rem 0.8rem; font-size: 0.82rem;" onclick="deleteCurriculumItem(${item.id})">
+          <button class="btn-solid-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" onclick="editCurriculumItem(${item.id})">
+            ✏ Edit
+          </button>
+          <button class="btn-danger-outline" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" onclick="deleteCurriculumItem(${item.id})">
             Remove
           </button>
         </div>
@@ -1437,10 +1679,11 @@ async function handleAddContentSubmit(e) {
   if (e) e.preventDefault();
   if (!state.activeCurriculumCourseId) return;
 
+  const editingId = document.getElementById('editingContentId').value;
   const title = document.getElementById('newContentTitleInput').value.trim();
   const contentType = document.getElementById('newContentTypeSelect').value;
   let url = document.getElementById('newContentUrlInput').value.trim();
-  const quizQuestions = document.getElementById('newContentQuizInput').value.trim();
+  const notes = document.getElementById('newContentQuizInput').value.trim();
   const durationMinutes = parseInt(document.getElementById('newContentDurationInput').value, 10) || 30;
 
   if (!title) {
@@ -1454,17 +1697,117 @@ async function handleAddContentSubmit(e) {
     url = iframeMatch[1].trim();
   }
 
-  try {
-    await apiRequest(`/courses/${state.activeCurriculumCourseId}/content`, {
-      method: 'POST',
-      body: JSON.stringify({ title, contentType, url, quizQuestions, durationMinutes })
-    });
+  const payload = {
+    title,
+    contentType,
+    url,
+    description: notes,
+    quizQuestions: contentType === 'QUIZ' ? notes : null,
+    durationMinutes
+  };
 
-    document.getElementById('newContentTitleInput').value = '';
-    document.getElementById('newContentUrlInput').value = '';
-    document.getElementById('newContentQuizInput').value = '';
-    showToast('Material Added', 'Course curriculum updated successfully. You can test play it below.', 'success');
+  try {
+    if (editingId) {
+      await apiRequest(`/courses/content/${editingId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      showToast('Material Updated', 'Lesson changes saved successfully.', 'success');
+    } else {
+      await apiRequest(`/courses/${state.activeCurriculumCourseId}/content`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      showToast('Material Added', contentType === 'QUIZ' ? 'Quiz created! Click "Questions" to add questions.' : 'Course curriculum updated successfully.', 'success');
+    }
+
+    resetContentForm();
     reloadCurriculumList(state.activeCurriculumCourseId);
+  } catch (err) {
+    showToast('Error', err.message, 'error');
+  }
+}
+
+// Quiz Question Manager Modal (Instructor)
+async function openQuizManagerModal(contentId) {
+  const item = state.activeCurriculumItemsMap[contentId];
+  state.activeQuizManagerContentId = contentId;
+  document.getElementById('quizManagerTitle').innerText = `Quiz Questions: ${item ? item.title : '#' + contentId}`;
+  await reloadQuizManagerQuestions(contentId);
+  document.getElementById('quizManagerModalBackdrop').classList.add('active');
+}
+
+function closeQuizManagerModal() {
+  document.getElementById('quizManagerModalBackdrop').classList.remove('active');
+  state.activeQuizManagerContentId = null;
+}
+
+async function reloadQuizManagerQuestions(contentId) {
+  const listEl = document.getElementById('quizManagerQuestionsList');
+  try {
+    const questions = await apiRequest(`/courses/content/${contentId}/quiz-questions/manage`);
+    if (!questions || questions.length === 0) {
+      listEl.innerHTML = `<p style="text-align: center; color: var(--slate-500); padding: 1.5rem;">No questions added yet. Add your first question below!</p>`;
+      return;
+    }
+
+    listEl.innerHTML = questions.map((q, idx) => `
+      <div style="background: white; border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.9rem 1rem; margin-bottom: 0.65rem;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem;">
+          <strong style="font-size: 0.92rem; color: var(--slate-900);">Q${idx + 1}: ${escapeHtml(q.questionText)}</strong>
+          <button class="btn-danger-outline" style="padding: 0.25rem 0.6rem; font-size: 0.75rem;" onclick="deleteQuizQuestion(${q.id})">Delete</button>
+        </div>
+        <div style="font-size: 0.82rem; color: var(--slate-600); margin-top: 0.4rem;">
+          A) ${escapeHtml(q.optionA)} &nbsp;•&nbsp; B) ${escapeHtml(q.optionB)}
+          ${q.optionC ? ` &nbsp;•&nbsp; C) ${escapeHtml(q.optionC)}` : ''}
+          ${q.optionD ? ` &nbsp;•&nbsp; D) ${escapeHtml(q.optionD)}` : ''}
+        </div>
+        <div style="font-size: 0.78rem; color: var(--accent-emerald); font-weight: 700; margin-top: 0.25rem;">
+          Correct Answer: Option ${escapeHtml(q.correctOption)}
+        </div>
+      </div>
+    `).join('');
+  } catch (err) {
+    listEl.innerHTML = `<p style="color: #dc2626;">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function handleAddQuizQuestionSubmit(e) {
+  if (e) e.preventDefault();
+  if (!state.activeQuizManagerContentId) return;
+
+  const payload = {
+    questionText: document.getElementById('qqTextInput').value.trim(),
+    optionA: document.getElementById('qqOptAInput').value.trim(),
+    optionB: document.getElementById('qqOptBInput').value.trim(),
+    optionC: document.getElementById('qqOptCInput').value.trim() || null,
+    optionD: document.getElementById('qqOptDInput').value.trim() || null,
+    correctOption: document.getElementById('qqCorrectSelect').value
+  };
+
+  try {
+    await apiRequest(`/courses/content/${state.activeQuizManagerContentId}/quiz-questions`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    document.getElementById('qqTextInput').value = '';
+    document.getElementById('qqOptAInput').value = '';
+    document.getElementById('qqOptBInput').value = '';
+    document.getElementById('qqOptCInput').value = '';
+    document.getElementById('qqOptDInput').value = '';
+    showToast('Question Added', 'Quiz question saved to database.', 'success');
+    reloadQuizManagerQuestions(state.activeQuizManagerContentId);
+  } catch (err) {
+    showToast('Error', err.message, 'error');
+  }
+}
+
+async function deleteQuizQuestion(questionId) {
+  if (!confirm('Remove this question from the quiz?')) return;
+  try {
+    await apiRequest(`/courses/quiz-questions/${questionId}`, { method: 'DELETE' });
+    showToast('Deleted', 'Quiz question removed.', 'info');
+    reloadQuizManagerQuestions(state.activeQuizManagerContentId);
   } catch (err) {
     showToast('Error', err.message, 'error');
   }
@@ -1610,6 +1953,11 @@ async function deleteCurriculumItem(contentId) {
 }
 
 // Curriculum Preview Modal (for Students browsing catalog)
+function openCurriculumPreviewById(courseId) {
+  const c = state.coursesMap[courseId];
+  openCurriculumPreview(courseId, c ? c.title : `Course #${courseId}`);
+}
+
 async function openCurriculumPreview(courseId, courseTitle) {
   document.getElementById('previewModalTitle').innerText = `Syllabus & Overview: ${courseTitle}`;
   try {

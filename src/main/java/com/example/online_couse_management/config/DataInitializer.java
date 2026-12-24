@@ -22,6 +22,8 @@ public class DataInitializer implements CommandLineRunner {
     private final StudentRepository studentRepository;
     private final EnrollmentRepository enrollmentRepository;
     private final EnrollmentService enrollmentService;
+    private final CourseContentRepository courseContentRepository;
+    private final QuizQuestionRepository quizQuestionRepository;
 
     public DataInitializer(UserRepository userRepository,
                            AuthService authService,
@@ -29,7 +31,9 @@ public class DataInitializer implements CommandLineRunner {
                            CourseService courseService,
                            StudentRepository studentRepository,
                            EnrollmentRepository enrollmentRepository,
-                           EnrollmentService enrollmentService) {
+                           EnrollmentService enrollmentService,
+                           CourseContentRepository courseContentRepository,
+                           QuizQuestionRepository quizQuestionRepository) {
         this.userRepository = userRepository;
         this.authService = authService;
         this.courseRepository = courseRepository;
@@ -37,6 +41,8 @@ public class DataInitializer implements CommandLineRunner {
         this.studentRepository = studentRepository;
         this.enrollmentRepository = enrollmentRepository;
         this.enrollmentService = enrollmentService;
+        this.courseContentRepository = courseContentRepository;
+        this.quizQuestionRepository = quizQuestionRepository;
     }
 
     @Override
@@ -147,12 +153,59 @@ public class DataInitializer implements CommandLineRunner {
                     3
             ));
 
-            // Enroll student in Java course with 60% progress
+            // Enroll student in Java course with 65% progress
             Optional<Student> studentOpt = studentRepository.findByEmail("student@learn.com");
             if (studentOpt.isPresent()) {
                 Enrollment enrollment = enrollmentService.enrollStudent(studentOpt.get().getId(), javaCourse.getId());
                 enrollmentService.updateProgress(enrollment.getId(), 65);
                 enrollmentService.submitQuizScore(enrollment.getId(), 88.0);
+            }
+        }
+
+        // Backfill real multi-question quiz rows for any existing QUIZ lessons with no questions yet
+        for (CourseContent content : courseContentRepository.findAll()) {
+            if (content.getContentType() == ContentType.QUIZ
+                    && quizQuestionRepository.countByContentId(content.getId()) == 0) {
+                String title = content.getTitle() != null ? content.getTitle().toLowerCase() : "";
+                if (title.contains("spring") || title.contains("security")) {
+                    quizQuestionRepository.save(new QuizQuestion(
+                            content,
+                            "Which filter is typically subclassed to validate JWT Bearer tokens once per request?",
+                            "OncePerRequestFilter",
+                            "BasicAuthenticationFilter",
+                            "GenericServletWrapper",
+                            "ApplicationContextEventListener",
+                            "A"
+                    ));
+                    quizQuestionRepository.save(new QuizQuestion(
+                            content,
+                            "Which SessionCreationPolicy is recommended for stateless JWT APIs?",
+                            "ALWAYS",
+                            "IF_REQUIRED",
+                            "STATELESS",
+                            "NEVER",
+                            "C"
+                    ));
+                } else {
+                    quizQuestionRepository.save(new QuizQuestion(
+                            content,
+                            "Which metric is generally preferred over raw accuracy for imbalanced classification datasets?",
+                            "F1-Score",
+                            "Training Loss",
+                            "Epoch Count",
+                            "Learning Rate",
+                            "A"
+                    ));
+                    quizQuestionRepository.save(new QuizQuestion(
+                            content,
+                            "What does gradient descent optimize during model training?",
+                            "Database indexing speed",
+                            "The loss / cost function",
+                            "Network latency",
+                            "Dataset file size",
+                            "B"
+                    ));
+                }
             }
         }
     }

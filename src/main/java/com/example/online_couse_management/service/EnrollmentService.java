@@ -1,6 +1,7 @@
 package com.example.online_couse_management.service;
 
 import com.example.online_couse_management.dto.LessonProgressResponse;
+import com.example.online_couse_management.dto.QuizSubmissionRequest;
 import com.example.online_couse_management.dto.StudentPerformanceDTO;
 import com.example.online_couse_management.dto.StudentProgressDTO;
 import com.example.online_couse_management.entity.*;
@@ -13,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -24,6 +26,8 @@ public class EnrollmentService {
     private final CourseRepository courseRepository;
     private final CourseContentRepository courseContentRepository;
     private final LessonProgressRepository lessonProgressRepository;
+    private final QuizQuestionRepository quizQuestionRepository;
+    private final CertificateService certificateService;
     private final NotificationService notificationService;
 
     public EnrollmentService(EnrollmentRepository enrollmentRepository,
@@ -31,12 +35,16 @@ public class EnrollmentService {
                              CourseRepository courseRepository,
                              CourseContentRepository courseContentRepository,
                              LessonProgressRepository lessonProgressRepository,
+                             QuizQuestionRepository quizQuestionRepository,
+                             CertificateService certificateService,
                              NotificationService notificationService) {
         this.enrollmentRepository = enrollmentRepository;
         this.studentRepository = studentRepository;
         this.courseRepository = courseRepository;
         this.courseContentRepository = courseContentRepository;
         this.lessonProgressRepository = lessonProgressRepository;
+        this.quizQuestionRepository = quizQuestionRepository;
+        this.certificateService = certificateService;
         this.notificationService = notificationService;
     }
 
@@ -159,7 +167,9 @@ public class EnrollmentService {
     public Enrollment updateEnrollmentStatus(Long id, String status) {
         Enrollment enrollment = getEnrollmentById(id);
         enrollment.setStatus(status.toUpperCase());
-        return enrollmentRepository.save(enrollment);
+        Enrollment saved = enrollmentRepository.save(enrollment);
+        certificateService.issueIfCompleted(saved);
+        return saved;
     }
 
     @Transactional
@@ -169,7 +179,9 @@ public class EnrollmentService {
             throw new IllegalArgumentException("Progress percentage must be between 0 and 100");
         }
         enrollment.setProgressPercentage(progressPercentage);
-        return enrollmentRepository.save(enrollment);
+        Enrollment saved = enrollmentRepository.save(enrollment);
+        certificateService.issueIfCompleted(saved);
+        return saved;
     }
 
     @Transactional
@@ -214,12 +226,15 @@ public class EnrollmentService {
                 ? 100
                 : Math.min(100, (int) Math.round((completedIds.size() * 100.0) / totalLessons));
 
-        // Never regress previously recorded progress
         int newProgress = Math.max(enrollment.getProgressPercentage(), computedProgress);
         enrollment.setProgressPercentage(newProgress);
         enrollment = enrollmentRepository.save(enrollment);
 
-        return new LessonProgressResponse(
+        String certCode = certificateService.issueIfCompleted(enrollment)
+                .map(Certificate::getVerificationCode)
+                .orElse(null);
+
+        LessonProgressResponse response = new LessonProgressResponse(
                 enrollment.getId(),
                 enrollment.getProgressPercentage(),
                 enrollment.getStatus(),
@@ -228,10 +243,17 @@ public class EnrollmentService {
                 enrollment.getGrade(),
                 completedIds
         );
+        response.setCertificateCode(certCode);
+        return response;
     }
 
     @Transactional
     public LessonProgressResponse submitQuizAttempt(Long enrollmentId, Long contentId, String selectedOption) {
+        return submitQuizAttempt(enrollmentId, contentId, new QuizSubmissionRequest(selectedOption));
+    }
+
+    @Transactional
+    public LessonProgressResponse submitQuizAttempt(Long enrollmentId, Long contentId, QuizSubmissionRequest request) {
         Enrollment enrollment = getEnrollmentById(enrollmentId);
         CourseContent content = courseContentRepository.findById(contentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
@@ -243,13 +265,44 @@ public class EnrollmentService {
             throw new IllegalArgumentException("The selected lesson is not a quiz.");
         }
 
-        // Server-side scoring (avoids letting students send arbitrary score=100)
-        boolean isCorrect = "correct".equalsIgnoreCase(selectedOption);
-        double score = isCorrect ? 95.0 : 70.0;
+        List<QuizQuestion> questions = quizQuestionRepository.findByContentIdOrderByIdAsc(contentId);
+        int correctCount = 0;
+        int totalQuestions = questions.size();
+        double score;
+
+        if (!questions.isEmpty()) {
+            Map<Long, String> answers = request.getAnswers();
+            if (answers == null || answers.isEmpty()) {
+                throw new IllegalArgumentException("Please answer all quiz questions before submitting.");
+            }
+            for (QuizQuestion q : questions) {
+                String submitted = answers.get(q.getId());
+                if (submitted == null || submitted.isBlank()) {
+                    throw new IllegalArgumentException("Please answer every question before submitting.");
+                }
+                if (q.getCorrectOption().equalsIgnoreCase(submitted.trim())) {
+                    correctCount++;
+                }
+            }
+            score = Math.round((correctCount * 1000.0) / totalQuestions) / 10.0;
+        } else {
+            // Legacy fallback when no structured QuizQuestion rows exist
+            if (request.getSelectedOption() == null || request.getSelectedOption().isBlank()) {
+                throw new IllegalArgumentException("Please select an answer choice.");
+            }
+            boolean isCorrect = "correct".equalsIgnoreCase(request.getSelectedOption());
+            totalQuestions = 1;
+            correctCount = isCorrect ? 1 : 0;
+            score = isCorrect ? 95.0 : 70.0;
+        }
+
         enrollment.setScore(score);
         enrollmentRepository.save(enrollment);
 
-        return markLessonCompleted(enrollmentId, contentId);
+        LessonProgressResponse response = markLessonCompleted(enrollmentId, contentId);
+        response.setCorrectCount(correctCount);
+        response.setTotalQuestions(totalQuestions);
+        return response;
     }
 
     // Requirement: View enrolled students and track their performance (Instructor)

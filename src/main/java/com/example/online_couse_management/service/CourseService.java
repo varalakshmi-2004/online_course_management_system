@@ -1,19 +1,18 @@
 package com.example.online_couse_management.service;
 
+import com.example.online_couse_management.dto.CatalogStatsDTO;
 import com.example.online_couse_management.dto.CourseContentRequest;
-import com.example.online_couse_management.entity.Course;
-import com.example.online_couse_management.entity.CourseContent;
-import com.example.online_couse_management.entity.Instructor;
+import com.example.online_couse_management.dto.QuizQuestionRequest;
+import com.example.online_couse_management.dto.QuizQuestionViewDTO;
+import com.example.online_couse_management.entity.*;
 import com.example.online_couse_management.exception.ResourceNotFoundException;
-import com.example.online_couse_management.repository.CourseContentRepository;
-import com.example.online_couse_management.repository.CourseRepository;
-import com.example.online_couse_management.repository.InstructorRepository;
-import com.example.online_couse_management.repository.LessonProgressRepository;
+import com.example.online_couse_management.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Service
 public class CourseService {
@@ -21,18 +20,30 @@ public class CourseService {
     private final CourseRepository courserepository;
     private final CourseContentRepository courseContentRepository;
     private final InstructorRepository instructorRepository;
+    private final StudentRepository studentRepository;
+    private final EnrollmentRepository enrollmentRepository;
     private final LessonProgressRepository lessonProgressRepository;
+    private final CertificateRepository certificateRepository;
+    private final QuizQuestionRepository quizQuestionRepository;
     private final NotificationService notificationService;
 
     public CourseService(CourseRepository courserepository,
                          CourseContentRepository courseContentRepository,
                          InstructorRepository instructorRepository,
+                         StudentRepository studentRepository,
+                         EnrollmentRepository enrollmentRepository,
                          LessonProgressRepository lessonProgressRepository,
+                         CertificateRepository certificateRepository,
+                         QuizQuestionRepository quizQuestionRepository,
                          NotificationService notificationService) {
         this.courserepository = courserepository;
         this.courseContentRepository = courseContentRepository;
         this.instructorRepository = instructorRepository;
+        this.studentRepository = studentRepository;
+        this.enrollmentRepository = enrollmentRepository;
         this.lessonProgressRepository = lessonProgressRepository;
+        this.certificateRepository = certificateRepository;
+        this.quizQuestionRepository = quizQuestionRepository;
         this.notificationService = notificationService;
     }
 
@@ -61,6 +72,31 @@ public class CourseService {
 
     public List<Course> getAllCourses() {
         return courserepository.findAll();
+    }
+
+    @Transactional(readOnly = true)
+    public CatalogStatsDTO getCatalogStats() {
+        long totalCourses = courserepository.count();
+        long totalLessons = courseContentRepository.count();
+        long totalStudents = studentRepository.count();
+        long totalEnrollments = enrollmentRepository.count();
+        long completedEnrollments = enrollmentRepository.countByStatusIgnoreCase("COMPLETED");
+
+        List<Enrollment> allEnrollments = enrollmentRepository.findAll();
+        double avgScore = allEnrollments.stream()
+                .filter(e -> e.getScore() != null)
+                .mapToDouble(Enrollment::getScore)
+                .average()
+                .orElse(0.0);
+
+        return new CatalogStatsDTO(
+                totalCourses,
+                totalLessons,
+                totalStudents,
+                totalEnrollments,
+                completedEnrollments,
+                Math.round(avgScore * 10.0) / 10.0
+        );
     }
 
     public Course getCourseById(Long id) {
@@ -119,7 +155,11 @@ public class CourseService {
     @Transactional
     public void deleteCourse(Long id) {
         Course course = getCourseById(id);
+        certificateRepository.deleteByEnrollmentCourseId(id);
+        lessonProgressRepository.deleteByEnrollmentCourseId(id);
         lessonProgressRepository.deleteByContentCourseId(id);
+        quizQuestionRepository.deleteByContentCourseId(id);
+        enrollmentRepository.deleteByCourseId(id);
         courserepository.delete(course);
     }
 
@@ -152,8 +192,25 @@ public class CourseService {
         return saved;
     }
 
+    @Transactional
+    public CourseContent updateContent(Long contentId, CourseContentRequest request) {
+        CourseContent existing = courseContentRepository.findById(contentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+
+        existing.setTitle(request.getTitle());
+        existing.setContentType(request.getContentType());
+        existing.setUrl(request.getUrl());
+        existing.setDescription(request.getDescription());
+        existing.setQuizQuestions(request.getQuizQuestions());
+        existing.setDurationMinutes(request.getDurationMinutes());
+        if (request.getSequenceNumber() != null) {
+            existing.setSequenceNumber(request.getSequenceNumber());
+        }
+
+        return courseContentRepository.save(existing);
+    }
+
     public List<CourseContent> getCourseContents(Long courseId) {
-        // Ensure course exists
         getCourseById(courseId);
         return courseContentRepository.findByCourseIdOrderBySequenceNumberAsc(courseId);
     }
@@ -163,6 +220,58 @@ public class CourseService {
         CourseContent content = courseContentRepository.findById(contentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
         lessonProgressRepository.deleteByContentId(contentId);
+        quizQuestionRepository.deleteByContentId(contentId);
         courseContentRepository.delete(content);
+    }
+
+    // Quiz Question Management
+    @Transactional(readOnly = true)
+    public List<QuizQuestionViewDTO> getQuizQuestionsForStudent(Long contentId) {
+        courseContentRepository.findById(contentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+        return quizQuestionRepository.findByContentIdOrderByIdAsc(contentId).stream()
+                .map(q -> new QuizQuestionViewDTO(
+                        q.getId(),
+                        q.getQuestionText(),
+                        q.getOptionA(),
+                        q.getOptionB(),
+                        q.getOptionC(),
+                        q.getOptionD()
+                ))
+                .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public List<QuizQuestion> getQuizQuestionsForInstructor(Long contentId) {
+        courseContentRepository.findById(contentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+        return quizQuestionRepository.findByContentIdOrderByIdAsc(contentId);
+    }
+
+    @Transactional
+    public QuizQuestion addQuizQuestion(Long contentId, QuizQuestionRequest request) {
+        CourseContent content = courseContentRepository.findById(contentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
+        if (content.getContentType() != ContentType.QUIZ) {
+            throw new IllegalArgumentException("Quiz questions can only be added to QUIZ lessons.");
+        }
+
+        QuizQuestion q = new QuizQuestion(
+                content,
+                request.getQuestionText().trim(),
+                request.getOptionA().trim(),
+                request.getOptionB().trim(),
+                request.getOptionC() != null && !request.getOptionC().isBlank() ? request.getOptionC().trim() : null,
+                request.getOptionD() != null && !request.getOptionD().isBlank() ? request.getOptionD().trim() : null,
+                request.getCorrectOption().trim().toUpperCase()
+        );
+        return quizQuestionRepository.save(q);
+    }
+
+    @Transactional
+    public void deleteQuizQuestion(Long questionId) {
+        QuizQuestion question = quizQuestionRepository.findById(questionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Quiz question not found with ID: " + questionId));
+        quizQuestionRepository.delete(question);
     }
 }

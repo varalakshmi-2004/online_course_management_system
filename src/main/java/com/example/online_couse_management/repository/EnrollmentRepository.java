@@ -14,4 +14,6 @@ public interface EnrollmentRepository extends JpaRepository<Enrollment, Long> {
     List<Enrollment> findByCourseInstructorIgnoreCase(String instructor);
     List<Enrollment> findByCourseInstructorEntityId(Long instructorId);
     List<Enrollment> findByStatusIgnoreCase(String status);
+    long countByStatusIgnoreCase(String status);
+    void deleteByCourseId(Long courseId);
 }

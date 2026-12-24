@@ -12,4 +12,5 @@ public interface LessonProgressRepository extends JpaRepository<LessonProgress, 
     long countByEnrollmentId(Long enrollmentId);
     void deleteByContentId(Long contentId);
     void deleteByContentCourseId(Long courseId);
+    void deleteByEnrollmentCourseId(Long courseId);
 }

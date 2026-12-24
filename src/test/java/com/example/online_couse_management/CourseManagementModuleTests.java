@@ -39,6 +39,9 @@ public class CourseManagementModuleTests {
     @Autowired
     private NotificationService notificationService;
 
+    @Autowired
+    private CertificateService certificateService;
+
     private static final long timestamp = System.currentTimeMillis();
     private static final String instructorEmail = "ada." + timestamp + "@university.edu";
     private static final String studentEmail = "bob." + timestamp + "@university.edu";
@@ -285,5 +288,76 @@ public class CourseManagementModuleTests {
         assertEquals(95.0, quizResp.getScore());
         assertTrue(quizResp.getCompletedLessonIds().contains(quiz.getId()));
         assertEquals(2, enrollmentService.getCompletedLessonIds(enrollmentId).size());
+    }
+
+    @Test
+    @Order(8)
+    public void testMultiQuestionQuizCertificatesAndCatalogStats() {
+        List<CourseContent> contents = courseService.getCourseContents(courseId);
+        CourseContent quiz = contents.stream()
+                .filter(c -> c.getContentType() == ContentType.QUIZ)
+                .findFirst()
+                .orElseThrow();
+
+        // 1. Add 2 real questions to the quiz lesson
+        QuizQuestion q1 = courseService.addQuizQuestion(quiz.getId(), new QuizQuestionRequest(
+                "Which pattern prevents cascading failures in microservices?",
+                "Circuit Breaker", "Singleton", "Factory", "Observer", "A"
+        ));
+        QuizQuestion q2 = courseService.addQuizQuestion(quiz.getId(), new QuizQuestionRequest(
+                "Which tool orchestrates containers at scale?",
+                "Notepad", "Kubernetes", "Maven", "Git", "B"
+        ));
+
+        // Student view contains 2 questions (and DTO has no correctOption field)
+        List<QuizQuestionViewDTO> studentQuestions = courseService.getQuizQuestionsForStudent(quiz.getId());
+        assertEquals(2, studentQuestions.size());
+
+        // Grade 1/2 correct = 50.0%
+        QuizSubmissionRequest halfRight = new QuizSubmissionRequest(
+                java.util.Map.of(q1.getId(), "A", q2.getId(), "C")
+        );
+        LessonProgressResponse halfResp = enrollmentService.submitQuizAttempt(enrollmentId, quiz.getId(), halfRight);
+        assertEquals(1, halfResp.getCorrectCount());
+        assertEquals(2, halfResp.getTotalQuestions());
+        assertEquals(50.0, halfResp.getScore());
+
+        // Grade 2/2 correct = 100.0%
+        QuizSubmissionRequest allRight = new QuizSubmissionRequest(
+                java.util.Map.of(q1.getId(), "A", q2.getId(), "B")
+        );
+        LessonProgressResponse fullResp = enrollmentService.submitQuizAttempt(enrollmentId, quiz.getId(), allRight);
+        assertEquals(2, fullResp.getCorrectCount());
+        assertEquals(100.0, fullResp.getScore());
+
+        // 2. Persisted verifiable certificate (idempotent code)
+        Certificate cert1 = certificateService.getOrIssueForEnrollment(enrollmentId);
+        Certificate cert2 = certificateService.getOrIssueForEnrollment(enrollmentId);
+        assertNotNull(cert1.getVerificationCode());
+        assertEquals(cert1.getVerificationCode(), cert2.getVerificationCode());
+
+        CertificateVerificationDTO verified = certificateService.verifyByCode(cert1.getVerificationCode());
+        assertTrue(verified.isValid());
+        assertEquals("Robert Smith", verified.getStudentName());
+
+        // 3. Real catalog stats
+        CatalogStatsDTO stats = courseService.getCatalogStats();
+        assertTrue(stats.getTotalCourses() >= 1);
+        assertTrue(stats.getTotalLessons() >= 3);
+        assertTrue(stats.getTotalStudents() >= 1);
+
+        // 4. Curriculum update works
+        CourseContentRequest updateReq = new CourseContentRequest(
+                quiz.getTitle() + " (Updated)",
+                ContentType.QUIZ,
+                null,
+                "Updated quiz instructions",
+                null,
+                25,
+                quiz.getSequenceNumber()
+        );
+        CourseContent updatedQuiz = courseService.updateContent(quiz.getId(), updateReq);
+        assertTrue(updatedQuiz.getTitle().endsWith("(Updated)"));
+        assertEquals(25, updatedQuiz.getDurationMinutes());
     }
 }

@@ -98,7 +98,7 @@ public class EnrollmentController {
             @PathVariable Long lessonId,
             @Valid @RequestBody QuizSubmissionRequest request) {
         authz.requireEnrollmentStudentOrAdmin(id);
-        return ResponseEntity.ok(enrollmentService.submitQuizAttempt(id, lessonId, request.getSelectedOption()));
+        return ResponseEntity.ok(enrollmentService.submitQuizAttempt(id, lessonId, request));
     }
 
     // Instructor manual grading only (prevents students from overwriting their own grades)

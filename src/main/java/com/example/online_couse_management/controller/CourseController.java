@@ -1,8 +1,12 @@
 package com.example.online_couse_management.controller;
 
+import com.example.online_couse_management.dto.CatalogStatsDTO;
 import com.example.online_couse_management.dto.CourseContentRequest;
+import com.example.online_couse_management.dto.QuizQuestionRequest;
+import com.example.online_couse_management.dto.QuizQuestionViewDTO;
 import com.example.online_couse_management.entity.Course;
 import com.example.online_couse_management.entity.CourseContent;
+import com.example.online_couse_management.entity.QuizQuestion;
 import com.example.online_couse_management.entity.User;
 import com.example.online_couse_management.repository.InstructorRepository;
 import com.example.online_couse_management.security.AuthorizationService;
@@ -28,6 +32,12 @@ public class CourseController {
         this.cs = cs;
         this.authz = authz;
         this.instructorRepository = instructorRepository;
+    }
+
+    // Public real-time catalog stats
+    @GetMapping("/stats")
+    public ResponseEntity<CatalogStatsDTO> getCatalogStats() {
+        return ResponseEntity.ok(cs.getCatalogStats());
     }
 
     // Requirement: Create course (linked to authenticated instructor unless Admin)
@@ -94,11 +104,46 @@ public class CourseController {
         return ResponseEntity.ok(cs.getCourseContents(id));
     }
 
+    @PutMapping("/content/{contentId}")
+    public ResponseEntity<CourseContent> updateContent(
+            @PathVariable Long contentId,
+            @Valid @RequestBody CourseContentRequest request) {
+        authz.requireContentOwnerOrAdmin(contentId);
+        return ResponseEntity.ok(cs.updateContent(contentId, request));
+    }
+
     @DeleteMapping("/content/{contentId}")
     public ResponseEntity<String> deleteContent(@PathVariable Long contentId) {
         authz.requireContentOwnerOrAdmin(contentId);
         cs.deleteContent(contentId);
         return ResponseEntity.ok("Course content deleted successfully.");
+    }
+
+    // Multi-question Quiz endpoints
+    @GetMapping("/content/{contentId}/quiz-questions")
+    public ResponseEntity<List<QuizQuestionViewDTO>> getQuizQuestionsForStudent(@PathVariable Long contentId) {
+        return ResponseEntity.ok(cs.getQuizQuestionsForStudent(contentId));
+    }
+
+    @GetMapping("/content/{contentId}/quiz-questions/manage")
+    public ResponseEntity<List<QuizQuestion>> getQuizQuestionsForInstructor(@PathVariable Long contentId) {
+        authz.requireContentOwnerOrAdmin(contentId);
+        return ResponseEntity.ok(cs.getQuizQuestionsForInstructor(contentId));
+    }
+
+    @PostMapping("/content/{contentId}/quiz-questions")
+    public ResponseEntity<QuizQuestion> addQuizQuestion(
+            @PathVariable Long contentId,
+            @Valid @RequestBody QuizQuestionRequest request) {
+        authz.requireContentOwnerOrAdmin(contentId);
+        return ResponseEntity.status(HttpStatus.CREATED).body(cs.addQuizQuestion(contentId, request));
+    }
+
+    @DeleteMapping("/quiz-questions/{questionId}")
+    public ResponseEntity<String> deleteQuizQuestion(@PathVariable Long questionId) {
+        authz.requireQuizQuestionOwnerOrAdmin(questionId);
+        cs.deleteQuizQuestion(questionId);
+        return ResponseEntity.ok("Quiz question deleted successfully.");
     }
 
     private void attachCurrentInstructorIfApplicable(Course course) {

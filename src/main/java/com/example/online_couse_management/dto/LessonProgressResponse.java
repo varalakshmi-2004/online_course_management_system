@@ -11,6 +11,9 @@ public class LessonProgressResponse {
     private Double score;
     private String grade;
     private List<Long> completedLessonIds;
+    private Integer correctCount;
+    private Integer totalQuestions;
+    private String certificateCode;
 
     public LessonProgressResponse() {
     }
@@ -81,5 +84,29 @@ public class LessonProgressResponse {
 
     public void setCompletedLessonIds(List<Long> completedLessonIds) {
         this.completedLessonIds = completedLessonIds;
+    }
+
+    public Integer getCorrectCount() {
+        return correctCount;
+    }
+
+    public void setCorrectCount(Integer correctCount) {
+        this.correctCount = correctCount;
+    }
+
+    public Integer getTotalQuestions() {
+        return totalQuestions;
+    }
+
+    public void setTotalQuestions(Integer totalQuestions) {
+        this.totalQuestions = totalQuestions;
+    }
+
+    public String getCertificateCode() {
+        return certificateCode;
+    }
+
+    public void setCertificateCode(String certificateCode) {
+        this.certificateCode = certificateCode;
     }
 }

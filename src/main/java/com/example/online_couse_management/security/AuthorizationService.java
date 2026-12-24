@@ -18,19 +18,22 @@ public class AuthorizationService {
     private final CourseContentRepository courseContentRepository;
     private final EnrollmentRepository enrollmentRepository;
     private final NotificationRepository notificationRepository;
+    private final QuizQuestionRepository quizQuestionRepository;
 
     public AuthorizationService(StudentRepository studentRepository,
                                 InstructorRepository instructorRepository,
                                 CourseRepository courseRepository,
                                 CourseContentRepository courseContentRepository,
                                 EnrollmentRepository enrollmentRepository,
-                                NotificationRepository notificationRepository) {
+                                NotificationRepository notificationRepository,
+                                QuizQuestionRepository quizQuestionRepository) {
         this.studentRepository = studentRepository;
         this.instructorRepository = instructorRepository;
         this.courseRepository = courseRepository;
         this.courseContentRepository = courseContentRepository;
         this.enrollmentRepository = enrollmentRepository;
         this.notificationRepository = notificationRepository;
+        this.quizQuestionRepository = quizQuestionRepository;
     }
 
     public User getCurrentUser() {
@@ -133,6 +136,16 @@ public class AuthorizationService {
                 .orElseThrow(() -> new ResourceNotFoundException("Course content not found with ID: " + contentId));
         if (!ownsCourse(user, content.getCourse())) {
             throw new AccessDeniedException("You can only modify content in courses that you teach.");
+        }
+    }
+
+    public void requireQuizQuestionOwnerOrAdmin(Long questionId) {
+        User user = getCurrentUser();
+        if (isAdmin(user)) return;
+        QuizQuestion question = quizQuestionRepository.findById(questionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Quiz question not found with ID: " + questionId));
+        if (!ownsCourse(user, question.getContent().getCourse())) {
+            throw new AccessDeniedException("You can only modify quiz questions in courses that you teach.");
         }
     }
 
